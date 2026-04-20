@@ -1,0 +1,81 @@
+import { Room } from "colyseus";
+import { PlayerSchema } from "../schemas/PlayerSchema.js";
+import { EnemySchema } from "../schemas/EnemySchema.js";
+import { FloorItemSchema } from "../schemas/FloorItemSchema.js";
+import { ZoneRoomState } from "../schemas/ZoneRoomState.js";
+import { WEAPON_STATS } from "../../../shared/constants/combat.js";
+import { ENEMY_DEFS } from "../../../shared/constants/enemies.js";
+import type { ICombatResult, IWeaponStats, IEnemyDef } from "../types/combat.js";
+
+export class CombatManager {
+
+  /**
+   * Resolve a player attack on an enemy.
+   * Returns damage dealt and whether the enemy was killed.
+   * Caller must invoke killEnemy() if result.killed is true.
+   */
+  static playerHitsEnemy(
+    player: PlayerSchema,
+    enemy: EnemySchema,
+    weaponId: string,
+  ): ICombatResult {
+    const stats = (WEAPON_STATS as Record<string, IWeaponStats>)[weaponId];
+    if (!stats) return { damage: 0, killed: false };
+
+    const [min, max] = stats.damage;
+    const damage = min + Math.floor(Math.random() * (max - min + 1));
+
+    // Apply knockback: push enemy away from player
+    const dx = enemy.x - player.x;
+    const dy = enemy.y - player.y;
+    const len = Math.sqrt(dx * dx + dy * dy) || 1;
+    enemy.x += (dx / len) * stats.knockback;
+    enemy.y += (dy / len) * stats.knockback;
+
+    enemy.hp = Math.max(0, enemy.hp - damage);
+
+    return { damage, killed: enemy.hp <= 0 };
+  }
+
+  /**
+   * Handle enemy death: award loot + XP, set state to 'dead',
+   * schedule removal from state, then call onRespawn.
+   */
+  static killEnemy(
+    enemy: EnemySchema,
+    player: PlayerSchema,
+    state: ZoneRoomState,
+    room: Room,
+    onRespawn: () => void,
+  ): void {
+    enemy.state = "dead";
+
+    // Roll loot — spawn each drop as a floor item at the enemy's position
+    // so the player must walk over and pick it up (same as manual drops).
+    const def = (ENEMY_DEFS as Record<string, IEnemyDef>)[enemy.type];
+    if (def) {
+      for (const entry of def.loot) {
+        if (Math.random() < entry.chance) {
+          const qty = entry.min + Math.floor(Math.random() * (entry.max - entry.min + 1));
+          const fi       = new FloorItemSchema();
+          fi.id          = crypto.randomUUID();
+          fi.itemId      = entry.itemId;
+          fi.quantity    = qty;
+          // Scatter drops slightly so stacked items are individually clickable
+          fi.x           = enemy.x + (Math.random() * 20 - 10);
+          fi.y           = enemy.y + (Math.random() * 20 - 10);
+          state.floorItems.set(fi.id, fi);
+        }
+      }
+      // Award XP and check level-up
+      player.xp += def.xpReward;
+      player.level = Math.max(player.level, Math.floor(Math.sqrt(player.xp / 50)));
+    }
+
+    // Remove from state after die animation (600 ms), then respawn after 30 s
+    room.clock.setTimeout(() => {
+      state.enemies.delete(enemy.id);
+      room.clock.setTimeout(onRespawn, 30_000);
+    }, 600);
+  }
+}
