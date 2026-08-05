@@ -5,7 +5,8 @@ export const ENEMY_DEFS = {
     speed: 40,
     damage: 3,
     aggroRange: 80,
-    attackRange: 16,
+    // Slightly larger than sprite so enemies hold off the player body
+    attackRange: 22,
     attackCooldownMs: 1200,
     xpReward: 8,
     loot: [
@@ -29,7 +30,7 @@ export const ENEMY_DEFS = {
     speed: 50,
     damage: 4,
     aggroRange: 90,
-    attackRange: 16,
+    attackRange: 22,
     attackCooldownMs: 1000,
     xpReward: 12,
     loot: [
@@ -53,7 +54,7 @@ export const ENEMY_DEFS = {
     speed: 60,
     damage: 6,
     aggroRange: 100,
-    attackRange: 16,
+    attackRange: 24,
     attackCooldownMs: 900,
     xpReward: 18,
     loot: [

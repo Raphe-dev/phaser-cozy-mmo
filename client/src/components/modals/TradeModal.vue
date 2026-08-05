@@ -3,6 +3,7 @@ import { ref, onMounted, onUnmounted } from 'vue';
 import { getStateCallbacks } from '@colyseus/sdk';
 import { EventBus }   from '../../game/EventBus.js';
 import { ITEM_BY_ID } from '@shared/constants/items.js';
+import { iconStyle } from '../../utils/itemIcon.js';
 
 defineProps({ open: Boolean });
 const emit = defineEmits(['close', 'open-trade']);
@@ -17,28 +18,6 @@ const status        = ref('');    // 'pending' | 'accepted' | 'declined'
 let _room = null;
 let _sessionId = null;
 let _offer = null;
-
-const SHEETS = {
-  items: { url: '/assets/assets/ui/items.png',      cols: 10, fw: 16, fh: 16, scale: 2 },
-  seeds: { url: '/assets/assets/farming/seeds.png', cols: 7,  fw: 16, fh: 16, scale: 2 },
-  tools: { url: '/assets/assets/farming/tools.png', cols: 16, fw: 32, fh: 32, scale: 1 },
-};
-
-function iconStyle(def) {
-  const s = def && SHEETS[def.spriteKey];
-  if (!s) return {};
-  const col = def.spriteFrame % s.cols;
-  const row = Math.floor(def.spriteFrame / s.cols);
-  return {
-    backgroundImage:    `url(${s.url})`,
-    backgroundRepeat:   'no-repeat',
-    backgroundSize:     `${s.fw * s.cols * s.scale}px auto`,
-    backgroundPosition: `-${col * s.fw * s.scale}px -${row * s.fh * s.scale}px`,
-    imageRendering:     'pixelated',
-    width:  `${s.fw * s.scale}px`,
-    height: `${s.fh * s.scale}px`,
-  };
-}
 
 function rebuildTheirItems(offeredItems) {
   theirItems.value = [];

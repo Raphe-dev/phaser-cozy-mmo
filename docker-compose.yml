@@ -1,0 +1,14 @@
+# Local dependencies for cozzymmo development.
+# Usage: docker compose up -d
+services:
+  mongo:
+    image: mongo:latest
+    container_name: cozzymmo-mongo
+    ports:
+      - "27017:27017"
+    volumes:
+      - cozzymmo-mongo-data:/data/db
+    restart: unless-stopped
+
+volumes:
+  cozzymmo-mongo-data:

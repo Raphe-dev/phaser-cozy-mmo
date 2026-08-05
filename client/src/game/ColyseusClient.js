@@ -3,6 +3,11 @@ import { Client } from "@colyseus/sdk";
 const COLYSEUS_WS_URL =
   import.meta.env.VITE_COLYSEUS_WS_URL || "ws://localhost:2567";
 
+/** HTTP base for server REST helpers (farm room lookup). */
+function colyseusHttpBase() {
+  return COLYSEUS_WS_URL.replace(/^ws/i, "http");
+}
+
 /** Generate or reuse a readable username for this browser tab.
  *  sessionStorage is tab-scoped: each new tab starts with an empty store and
  *  generates its own username, so two tabs are always separate players.
@@ -44,10 +49,14 @@ class ColyseusService {
   // Promises that should self-destruct on resolve (leaveRoom called while pending).
   _abandonedJoins = new Set(); // Set<Promise<Room>>
 
-  // In-memory state carried between rooms (session-scoped)
-  _savedInventory = {}; // { [itemId]: quantity }
-  _savedGold      = 0;
-  _savedHp        = 100; // persist HP so it doesn't flash to 100 on room switch
+  // In-memory state carried between rooms (session-scoped).
+  // _hasInventorySnapshot is false until the first successful capture so the
+  // server can fall through to MongoDB / starter pack on the very first join.
+  // After that, even an empty bag is a valid snapshot (prevents stale DB reload).
+  _savedInventory      = {}; // { [itemId]: quantity }
+  _savedGold           = 0;
+  _savedHp             = 100; // persist HP so it doesn't flash to 100 on room switch
+  _hasInventorySnapshot = false;
 
   // Unique username for this browser tab/session — used as the stable userId
   _username = getSessionUsername();
@@ -71,9 +80,10 @@ class ColyseusService {
       myPlayer.inventory.forEach((entry, itemId) => {
         if (entry.quantity > 0) inv[itemId] = entry.quantity;
       });
-      this._savedInventory = inv;
-      this._savedGold      = myPlayer.gold ?? 0;
-      this._savedHp        = myPlayer.hp   ?? 100;
+      this._savedInventory       = inv;
+      this._savedGold           = myPlayer.gold ?? 0;
+      this._savedHp             = myPlayer.hp   ?? 100;
+      this._hasInventorySnapshot = true;
     } catch (_) { /* ignore */ }
   }
 
@@ -98,11 +108,12 @@ class ColyseusService {
     // 3. Start a new join and register it as pending.
     const joinOpts = {
       ...opts,
-      userId:         this._username,
-      savedInventory: this._savedInventory,
-      username:       this._username,
-      savedGold:      this._savedGold,
-      savedHp:        this._savedHp,
+      userId:               this._username,
+      username:             this._username,
+      savedInventory:       this._savedInventory,
+      savedGold:            this._savedGold,
+      savedHp:              this._savedHp,
+      hasInventorySnapshot: this._hasInventorySnapshot,
     };
 
     // Use a holder so the promise can reference itself (for abandon detection).
@@ -144,28 +155,65 @@ class ColyseusService {
   }
 
   /**
-   * Farm rooms: always create a new room on first visit, store the roomId in
-   * localStorage, and rejoin by ID on subsequent visits.
-   * If the server restarted (roomId stale), the join fails and we create a fresh room.
+   * Farm rooms: one live instance per ownerId, shareable with visitors.
+   *
+   * Do NOT use joinOrCreate — Colyseus 0.17 defineRoom does not reliably filter
+   * by ownerId, which put every player in a single mega-farm.
+   *
+   * Strategy:
+   *   1. Server registry lookup GET /api/farm-room?ownerId=…
+   *   2. joinById if a live room exists (owner or visitor)
+   *   3. localStorage roomId (same browser, after refresh)
+   *   4. create — only when no live room exists (first open of that farm)
    */
   async _joinOrCreateFarm(ownerId, joinOpts) {
-    const lsKey    = `cozzymmo_farm_${ownerId}`;
-    const storedId = localStorage.getItem(lsKey);
+    // v3 key: bust stale ids from the joinOrCreate mega-farm bug
+    const lsKey = `cozzymmo_farm_v3_${ownerId}`;
+    const opts  = { ...joinOpts, ownerId };
 
-    if (storedId) {
+    const tryJoinById = async (roomId, label) => {
+      if (!roomId) return null;
       try {
-        const room = await this._client.joinById(storedId, joinOpts);
-        console.log(`✅ Rejoined farm ${storedId} for ${ownerId}`);
+        const room = await this._client.joinById(roomId, opts);
+        // Reject if we landed on a farm for a different owner (stale registry / storage)
+        const liveOwner = room.state?.ownerId;
+        if (liveOwner && liveOwner !== ownerId) {
+          console.warn(`⚠️  Farm ${roomId} owner mismatch (${liveOwner} ≠ ${ownerId}) — leaving`);
+          room.leave().catch(() => {});
+          return null;
+        }
+        localStorage.setItem(lsKey, room.roomId);
+        console.log(`✅ ${label} farm ${room.roomId} for ${ownerId}`);
         return room;
       } catch (err) {
-        // 522 / 4212 = room no longer exists (server restarted) — this is expected.
-        // The HTTP error will appear in the browser console; that's normal.
-        console.warn(`⚠️  Farm ${storedId} gone (${err?.message ?? err}) — creating fresh room`);
-        localStorage.removeItem(lsKey);
+        console.warn(`⚠️  ${label} failed for ${roomId}: ${err?.message ?? err}`);
+        return null;
       }
+    };
+
+    // 1. Live room from server registry (authoritative for multiplayer visits)
+    try {
+      const url = `${colyseusHttpBase()}/api/farm-room?ownerId=${encodeURIComponent(ownerId)}`;
+      const res = await fetch(url);
+      if (res.ok) {
+        const data = await res.json();
+        const joined = await tryJoinById(data.roomId, 'Registry join');
+        if (joined) return joined;
+      }
+    } catch (err) {
+      console.warn('⚠️  Farm registry lookup failed:', err?.message ?? err);
     }
 
-    const room = await this._client.create('farm', joinOpts);
+    // 2. Cached roomId from this browser (owner reopening after F5)
+    const storedId = localStorage.getItem(lsKey);
+    if (storedId) {
+      const joined = await tryJoinById(storedId, 'Cached join');
+      if (joined) return joined;
+      localStorage.removeItem(lsKey);
+    }
+
+    // 3. No live farm — create a fresh isolated room for this ownerId
+    const room = await this._client.create('farm', opts);
     localStorage.setItem(lsKey, room.roomId);
     console.log(`✅ Created farm ${room.roomId} for ${ownerId}`);
     return room;
@@ -201,7 +249,13 @@ class ColyseusService {
     if (room) {
       this._captureInventory(cacheKey);
       this._rooms.delete(cacheKey);
-      await room.leave();
+      try {
+        // Cap wait so a stuck websocket cannot freeze map switching forever.
+        await Promise.race([
+          room.leave(),
+          new Promise((resolve) => setTimeout(resolve, 1500)),
+        ]);
+      } catch (_) { /* already closed */ }
     }
   }
 

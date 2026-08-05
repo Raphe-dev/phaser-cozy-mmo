@@ -2,9 +2,14 @@ import * as Phaser from 'phaser';
 import { getStateCallbacks } from '@colyseus/sdk';
 import { EventBus }          from '../EventBus.js';
 import { colyseusService }   from '../ColyseusClient.js';
+import { registerScene, unregisterScene } from '../SceneTransition.js';
 import { LocalPlayer }       from '../entities/LocalPlayer.js';
 import { RemotePlayer }      from '../entities/RemotePlayer.js';
 import { FloorItem }         from '../entities/FloorItem.js';
+import { DayNightSystem }    from '../DayNightSystem.js';
+import { registerWindSway, updateWindSway, clearWindSway } from '../WindSway.js';
+import { playLevelUpFx }     from '../LevelUpFx.js';
+import { GAME_ZOOM }         from '../visualConfig.js';
 const TILE_SIZE = 16;
 const MAP_TILES = 32;
 const WORLD_PX  = MAP_TILES * TILE_SIZE; // 512
@@ -24,6 +29,7 @@ export class GameScene extends Phaser.Scene {
     this._floorItems    = new Map();
     this._nearFloorId   = null;
     this._hintLabel     = null;
+    this._actionCtxKey  = null;
 
     // Stale-join guard: increment so any in-flight joinRoom from a previous create()
     // can detect it is obsolete and skip _bindState.
@@ -32,25 +38,42 @@ export class GameScene extends Phaser.Scene {
 
     this._buildTilemap();
     this._player = new LocalPlayer(this, WORLD_PX / 2, WORLD_PX / 2);
+    this._dayNight = new DayNightSystem(this);
 
     const cam = this.cameras.main;
     cam.startFollow(this._player.container, true);
-    cam.setZoom(2);
+    cam.setZoom(GAME_ZOOM);
     cam.setBounds(0, 0, WORLD_PX, WORLD_PX);
+    cam.fadeIn(280, 18, 28, 22);
 
     this._eKey = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.E);
 
     this._onFloorClick = ({ floorItemId }) => { if (this._room) this._room.send('pickup', { floorItemId }); };
     this._onChatFocus  = (focused) => { this.input.keyboard.enabled = !focused; };
+    this._onMobileAction = (ctx) => {
+      if (!this._active || !this._room) return;
+      if (ctx?.type === 'pickup' && ctx.floorItemId) {
+        this._room.send('pickup', { floorItemId: ctx.floorItemId });
+      }
+    };
+    this._onLevelUp = (payload) => {
+      if (!this._active || !this._player) return;
+      playLevelUpFx(this, this._player.x, this._player.y, payload);
+    };
+
     EventBus.on('floor-item-clicked', this._onFloorClick, this);
     EventBus.on('chat-input-focused', this._onChatFocus,  this);
-    EventBus.on('change-room', this._onChangeRoom, this);
+    EventBus.on('mobile-action', this._onMobileAction, this);
+    EventBus.on('skill-level-up', this._onLevelUp, this);
+
+    // Own room transitions for as long as this scene is the active gameplay scene.
+    registerScene(this, () => colyseusService.leaveRoom('my_room'));
 
     try {
       this._room = await colyseusService.joinRoom('my_room');
-      // Stale guard: _onChangeRoom already called leaveRoom (abandoned the join) —
-      // bail silently; don't bind or emit.
+      // Stale guard: a transition abandoned this join — bail silently.
       if (myJoinId !== this._joinId || !this._active) return;
+      this._dayNight?.bindRoom(this._room);
       this._bindState(this._room);
     } catch (err) {
       if (!String(err?.message).includes('Abandoned')) {
@@ -69,6 +92,24 @@ export class GameScene extends Phaser.Scene {
     const map  = this.make.tilemap({ data, tileWidth: TILE_SIZE, tileHeight: TILE_SIZE });
     const ts   = map.addTilesetImage('tiles');
     map.createLayer(0, ts, 0, 0).setDepth(0);
+    this._placeTownDecor();
+  }
+
+  /** Light dressing so the hub doesn't feel empty. */
+  _placeTownDecor() {
+    if (!this.textures.exists('tree_shake')) return;
+    const trees = [
+      [40, 60], [80, 40], [450, 55], [480, 100],
+      [50, 450], [90, 480], [430, 460], [470, 420],
+      [200, 30], [310, 30], [200, 490], [310, 490],
+    ];
+    for (const [x, y] of trees) {
+      const tree = this.add.image(x, y, 'tree_shake', 0)
+        .setOrigin(0.5, 1)
+        .setScale(1.2)
+        .setDepth(y);
+      registerWindSway(tree, { amp: 0.05 });
+    }
   }
   /** Wire Colyseus state listeners for remote players + local stats. */
   _bindState(room) {
@@ -177,6 +218,8 @@ export class GameScene extends Phaser.Scene {
   update(_time, delta) {
     if (!this._active || !this._player) return;
     this._player.update(delta, this._room, null);
+    this._dayNight?.update(_time, delta);
+    updateWindSway(this, delta);
     this._updateFloorItemProximity();
     if (this._eKey && Phaser.Input.Keyboard.JustDown(this._eKey) && this._nearFloorId)
       this._room?.send('pickup', { floorItemId: this._nearFloorId });
@@ -197,24 +240,34 @@ export class GameScene extends Phaser.Scene {
       if (hint) EventBus.emit('interaction-available', { label: hint });
       else      EventBus.emit('interaction-gone');
     }
-  }
-  _onChangeRoom({ type, ownerId }) {
-    this._active = false;
-    colyseusService.leaveRoom('my_room');
-    if (type === 'farm')                                  this.scene.start('FarmScene', { ownerId });
-    else if (['forest', 'beach', 'mines'].includes(type)) this.scene.start('ZoneScene', { type });
+    // Drive FAB / Space action for floor loot in town (only when context changes)
+    const nextCtx = nearId
+      ? { type: 'pickup', label: 'Pick up', icon: '🎒', floorItemId: nearId }
+      : null;
+    const nextKey = nearId ?? null;
+    if (nextKey !== this._actionCtxKey) {
+      this._actionCtxKey = nextKey;
+      EventBus.emit('action-context', nextCtx);
+    }
   }
   shutdown() {
     this._active = false;
-    EventBus.removeListener('change-room',        this._onChangeRoom, this);
+    unregisterScene(this);
     EventBus.removeListener('floor-item-clicked', this._onFloorClick, this);
     EventBus.removeListener('chat-input-focused', this._onChatFocus,  this);
+    EventBus.removeListener('mobile-action',      this._onMobileAction, this);
+    EventBus.removeListener('skill-level-up',     this._onLevelUp, this);
+    EventBus.emit('action-context', null);
     this.input.keyboard.enabled = true; // always restore on shutdown
+    this._dayNight?.destroy();
+    this._dayNight = null;
+    clearWindSway(this);
     this._player?.destroy();
     this._remotePlayers.forEach(rp => rp.destroy());
     this._remotePlayers.clear();
     this._floorItems.forEach(f => f.destroy());
     this._floorItems.clear();
+    // leaveRoom is a no-op if the router already left — safe to call twice
     colyseusService.leaveRoom('my_room');
   }
 }

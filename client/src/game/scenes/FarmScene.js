@@ -2,21 +2,28 @@ import * as Phaser from 'phaser';
 import { getStateCallbacks } from '@colyseus/sdk';
 import { EventBus }          from '../EventBus.js';
 import { colyseusService }   from '../ColyseusClient.js';
+import { registerScene, unregisterScene } from '../SceneTransition.js';
+import { ActionChannel }     from '../ActionChannel.js';
 import { LocalPlayer }       from '../entities/LocalPlayer.js';
+import { RemotePlayer }      from '../entities/RemotePlayer.js';
 import { FloorItem }         from '../entities/FloorItem.js';
 import { AnimalEntity }      from '../entities/AnimalEntity.js';
 import { CROP_BY_ID }        from '@shared/constants/crops.js';
-import { ITEM_BY_ID }        from '@shared/constants/items.js';
+import { ITEM_BY_ID, isToolFamily } from '@shared/constants/items.js';
 import { playSound }         from '../SoundHelper.js';
+import { DayNightSystem }    from '../DayNightSystem.js';
+import { registerWindSway, updateWindSway, clearWindSway } from '../WindSway.js';
+import { playLevelUpFx }     from '../LevelUpFx.js';
+import { GAME_ZOOM, CROP_SCALE } from '../visualConfig.js';
 
 const TILE_SIZE = 16;
 const MAP_TILES = 32;
 const WORLD_PX  = MAP_TILES * TILE_SIZE; // 512
 const REACH_PX  = 256; // must match server FarmRoom.ts REACH_PX
 
-// Soil overlay colours
-const COLOR_TILLED  = 0x8B5A2B; // warm medium brown (turned earth)
-const COLOR_WATERED = 0x2B6B8A; // bright blue (wet soil)
+// Soil overlay colours — slightly richer so tilled plots pop on grass
+const COLOR_TILLED  = 0x9a6230; // warm medium brown (turned earth)
+const COLOR_WATERED = 0x2f7a9a; // brighter wet soil
 
 // Frame index: cropTypeIndex * 6 + growthStage
 // crops.png is 96px wide → 6 columns (stages 0-5) per crop row.
@@ -24,7 +31,7 @@ const COLOR_WATERED = 0x2B6B8A; // bright blue (wet soil)
 const CROP_FRAME = (col, stage) => col * 6 + stage;
 
 // Total growth transitions (stage 0→1, 1→2, 2→3, 3→4, 4→5 = 5 advances)
-const TOTAL_TRANSITIONS = 6;
+const TOTAL_TRANSITIONS = 5;
 
 /**
  * FarmScene - player's private farm.
@@ -39,16 +46,18 @@ export class FarmScene extends Phaser.Scene {
   }
 
   async create() {
-    this._active       = true;
-    this._room         = null;
-    this._player       = null;
-    this._cropSprites  = new Map();
-    this._soilSprites  = new Map();
-    this._progressBars = new Map();
-    this._floorItems   = new Map();
-    this._animals      = new Map();
-    this._nearFloorId  = null;
-    this._activeTool   = null;
+    this._active        = true;
+    this._room          = null;
+    this._player        = null;
+    this._remotePlayers = new Map();
+    this._cropSprites   = new Map();
+    this._soilSprites   = new Map();
+    this._progressBars  = new Map();
+    this._floorItems    = new Map();
+    this._animals       = new Map();
+    this._nearFloorId   = null;
+    this._activeTool    = null;
+    this._channel       = new ActionChannel(this);
 
     // Stale-join guard
     this._joinId = (this._joinId || 0) + 1;
@@ -65,24 +74,18 @@ export class FarmScene extends Phaser.Scene {
     this._buildTilemap();
 
     this._player = new LocalPlayer(this, WORLD_PX / 2, WORLD_PX / 2);
+    this._dayNight = new DayNightSystem(this);
 
     const cam = this.cameras.main;
     cam.startFollow(this._player.container, true);
-    cam.setZoom(2);
+    cam.setZoom(GAME_ZOOM);
     cam.setBounds(0, 0, WORLD_PX, WORLD_PX);
+    cam.fadeIn(280, 18, 28, 22);
 
     this._eKey = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.E);
 
-    this._onChangeRoom = async ({ type, ownerId }) => {
-      this._active = false; // stop all async callbacks immediately
-      // Await so inventory is captured and the WebSocket is closed before
-      // the next scene's joinRoom fires (prevents a stale room re-entry race).
-      await colyseusService.leaveRoom('farm', this._ownerId);
-      if (type === 'town')                                   this.scene.start('GameScene');
-      else if (['forest', 'beach', 'mines'].includes(type)) this.scene.start('ZoneScene', { type });
-      else if (type === 'farm')                              this.scene.restart({ ownerId });
-    };
-    EventBus.on('change-room', this._onChangeRoom, this);
+    // Global router owns change-room; we only supply leave semantics.
+    registerScene(this, () => colyseusService.leaveRoom('farm', this._ownerId));
 
     this._onItem = (itemId) => {
       console.log('[FarmScene] active-item-changed →', itemId);
@@ -97,13 +100,13 @@ export class FarmScene extends Phaser.Scene {
     EventBus.on('chat-input-focused', this._onChatFocus, this);
 
     this._onMobileAction = (ctx) => {
-      if (!this._active || !this._room) return;
+      if (!this._active || !this._room || this._channel?.busy) return;
       const tx = Math.floor(this._player.container.x / TILE_SIZE);
       const ty = Math.floor(this._player.container.y / TILE_SIZE);
       switch (ctx.type) {
-        case 'till':    this._room.send('till',    { x: tx, y: ty }); break;
-        case 'water':   this._room.send('water',   { x: tx, y: ty }); break;
-        case 'harvest': this._room.send('harvest', { x: tx, y: ty }); break;
+        case 'till':    this._beginFarmAction('till',    tx, ty); break;
+        case 'water':   this._beginFarmAction('water',   tx, ty); break;
+        case 'harvest': this._beginFarmAction('harvest', tx, ty); break;
         case 'place-animal': {
           const px = this._player.container.x;
           const py = this._player.container.y;
@@ -111,28 +114,35 @@ export class FarmScene extends Phaser.Scene {
           break;
         }
         case 'plant': {
-          // If a seed is already selected, plant it directly
           if (this._activeTool?.endsWith('_seed')) {
-            this._room.send('plant', { x: tx, y: ty, cropId: this._activeTool.replace('_seed', '') });
-            playSound(this, 'sfx_plant', { volume: 0.5 });
+            this._beginFarmAction('plant', tx, ty, {
+              cropId: this._activeTool.replace('_seed', ''),
+              toolId: this._activeTool,
+            });
           } else {
-            // Otherwise collect seeds from inventory and open the picker
             this._openSeedPicker(tx, ty);
           }
           break;
         }
-        case 'gather':  this._room.send('harvest', { resourceId: ctx.resourceId }); break;
-        case 'attack':  EventBus.emit('attack'); break;
+        case 'attack': EventBus.emit('attack'); break;
       }
     };
     EventBus.on('mobile-action', this._onMobileAction, this);
 
     this._onSeedPicked = ({ seedId, tx, ty }) => {
       if (!this._active || !this._room) return;
-      this._room.send('plant', { x: tx, y: ty, cropId: seedId.replace('_seed', '') });
-      playSound(this, 'sfx_plant', { volume: 0.5 });
+      this._beginFarmAction('plant', tx, ty, {
+        cropId: seedId.replace('_seed', ''),
+        toolId: seedId,
+      });
     };
     EventBus.on('seed-picked', this._onSeedPicked, this);
+
+    this._onLevelUp = (payload) => {
+      if (!this._active || !this._player) return;
+      playLevelUpFx(this, this._player.x, this._player.y, payload);
+    };
+    EventBus.on('skill-level-up', this._onLevelUp, this);
 
     this.input.on('pointerdown', (pointer) => this._onTileClick(pointer));
 
@@ -146,6 +156,7 @@ export class FarmScene extends Phaser.Scene {
       this._room = await colyseusService.joinRoom('farm', { ownerId: this._ownerId });
       if (myJoinId !== this._joinId || !this._active) return;
       console.log(`[FarmScene] joined room ${this._room.roomId} sessionId=${this._room.sessionId} ownerId=${this._ownerId}`);
+      this._dayNight?.bindRoom(this._room);
       this._bindState(this._room);
     } catch (err) {
       if (!String(err?.message).includes('Abandoned')) {
@@ -161,47 +172,112 @@ export class FarmScene extends Phaser.Scene {
     const map  = this.make.tilemap({ data, tileWidth: TILE_SIZE, tileHeight: TILE_SIZE });
     const ts   = map.addTilesetImage('tiles');
     map.createLayer(0, ts, 0, 0).setDepth(0);
+    this._placeFarmDecor();
+  }
+
+  /** Static props so the farm doesn't feel like an empty grid. */
+  _placeFarmDecor() {
+    // Scarecrow near the farm entrance area
+    if (this.textures.exists('scarecrows')) {
+      registerWindSway(
+        this.add.image(80, 90, 'scarecrows', 0)
+          .setOrigin(0.5, 1)
+          .setScale(1.1)
+          .setDepth(90),
+        { amp: 0.03 },
+      );
+      registerWindSway(
+        this.add.image(430, 400, 'scarecrows', 1)
+          .setOrigin(0.5, 1)
+          .setScale(1.0)
+          .setDepth(400),
+        { amp: 0.03 },
+      );
+    }
+    // Perimeter trees (idle frame from tree_shake sheet)
+    if (this.textures.exists('tree_shake')) {
+      const spots = [
+        [24, 40], [48, 70], [460, 50], [488, 90],
+        [30, 450], [70, 480], [440, 470], [490, 430],
+        [250, 28], [280, 500],
+      ];
+      for (const [x, y] of spots) {
+        registerWindSway(
+          this.add.image(x, y, 'tree_shake', 0)
+            .setOrigin(0.5, 1)
+            .setScale(1.15)
+            .setDepth(y),
+          { amp: 0.05 },
+        );
+      }
+    }
   }
 
   _bindState(room) {
     const $ = getStateCallbacks(room);
 
-    // ── Local player stats ─────────────────────────────────────────────────
-    // trackedSessions guards against double-setup (onAdd + forEach + onStateChange
-    // may all fire for the same player; only the first call does real work).
+    // ── Players (local stats + remote avatars) ─────────────────────────────
+    // trackedSessions guards against double-setup (onAdd + forEach + onStateChange).
     const trackedSessions = new Set();
 
-    const processLocalPlayer = (ps, sessionId) => {
+    const processPlayer = (ps, sessionId) => {
       if (!this._active || trackedSessions.has(sessionId)) return;
-      if (sessionId !== room.sessionId) return;
       trackedSessions.add(sessionId);
 
-      const payload = { room, sessionId, sceneKey: 'FarmScene' };
-      EventBus.lastRoomReady = payload;
-      EventBus.emit('room-ready', payload);
-      const emit = () => {
-        if (!this._active) return;
-        EventBus.emit('player-stats', {
-          hp: ps.hp, maxHp: ps.maxHp,
-          energy: ps.energy, maxEnergy: ps.maxEnergy,
-          gold: ps.gold, xp: ps.xp, level: ps.level,
+      if (sessionId === room.sessionId) {
+        const payload = { room, sessionId, sceneKey: 'FarmScene' };
+        EventBus.lastRoomReady = payload;
+        EventBus.emit('room-ready', payload);
+        const emit = () => {
+          if (!this._active) return;
+          EventBus.emit('player-stats', {
+            hp: ps.hp, maxHp: ps.maxHp,
+            energy: ps.energy, maxEnergy: ps.maxEnergy,
+            gold: ps.gold, xp: ps.xp, level: ps.level,
+          });
+        };
+        emit();
+        ['hp', 'energy', 'gold', 'xp', 'level'].forEach(k => $(ps).listen(k, emit));
+        $(ps).listen('lastMessage', (text) => {
+          if (text && this._active) this._player?.showBubble(text);
         });
-      };
-      emit();
-      ['hp', 'energy', 'gold', 'xp', 'level'].forEach(k => $(ps).listen(k, emit));
-      $(ps).listen('lastMessage', (text) => { if (text && this._active) this._player?.showBubble(text); });
+        return;
+      }
+
+      // Visitor / co-farmer — show them on this farm
+      const rp = new RemotePlayer(
+        this,
+        ps.x || WORLD_PX / 2,
+        ps.y || WORLD_PX / 2,
+        ps.username || 'Farmer',
+        sessionId,
+      );
+      this._remotePlayers.set(sessionId, rp);
+      $(ps).listen('x', (x) => { if (this._active) rp.syncTo(x, ps.y); });
+      $(ps).listen('y', (y) => { if (this._active) rp.syncTo(ps.x, y); });
+      $(ps).listen('lastMessage', (text) => {
+        if (text && this._active) rp.showBubble(text);
+      });
     };
 
-    // onAdd fires when the player joins; forEach catches the initial-state snapshot
-    // (Colyseus 0.17: onAdd does NOT retroactively fire for items already in the map).
-    $(room.state.players).onAdd(processLocalPlayer);
-    room.state.players?.forEach(processLocalPlayer);
+    $(room.state.players).onAdd(processPlayer);
+    room.state.players?.forEach(processPlayer);
+    $(room.state.players).onRemove((_ps, sessionId) => {
+      this._remotePlayers.get(sessionId)?.destroy();
+      this._remotePlayers.delete(sessionId);
+      trackedSessions.delete(sessionId);
+    });
 
-    // onStateChange fallback: catches any timing edge-case where both onAdd and
-    // forEach fire before the player is fully populated in the client state.
     room.onStateChange((state) => {
       if (!this._active) return;
-      state.players?.forEach((ps, sessionId) => processLocalPlayer(ps, sessionId));
+      state.players?.forEach((ps, sessionId) => processPlayer(ps, sessionId));
+      for (const sid of [...this._remotePlayers.keys()]) {
+        if (!state.players?.has(sid)) {
+          this._remotePlayers.get(sid)?.destroy();
+          this._remotePlayers.delete(sid);
+          trackedSessions.delete(sid);
+        }
+      }
     });
 
     // Tile sprites — processedKeys prevents double-setup
@@ -347,24 +423,37 @@ export class FarmScene extends Phaser.Scene {
       if (existing) { existing.destroy(); this._cropSprites.delete(key); }
       return;
     }
-    // Anchor at bottom-center of the tile: origin(0.5, 1.0), scale 0.75.
-    // This keeps the crop visually centred with breathing room on the 16×16 tile.
-    const wx    = tile.x * TILE_SIZE + TILE_SIZE / 2; // tile center-x
-    const wy    = tile.y * TILE_SIZE + TILE_SIZE;      // tile bottom-y
+    // Sit the plant in the middle of the tilled square:
+    //  - feet a couple px above the tile bottom edge (not on the border)
+    //  - origin bottom-center so taller stages grow upward inside the cell
+    //  - slight scale so 16×16 frames don't spill into neighbours
+    const { wx, wy, depth } = this._cropAnchor(tile);
     const col   = CROP_BY_ID[tile.cropId]?.spriteCol ?? 0;
     const frame = CROP_FRAME(col, tile.growthStage);
     const tex   = tile.watered ? 'crops_wet' : 'crops';
+    const scale = CROP_SCALE;
 
     if (!existing) {
       const spr = this.add.sprite(wx, wy, tex)
-        .setOrigin(0.5, 1.0).setScale(0.75)
-        .setDepth(wy); // depth at tile bottom for correct y-sort
+        .setOrigin(0.5, 1.0)
+        .setScale(scale)
+        .setDepth(depth);
       spr.setFrame(frame);
       this._cropSprites.set(key, spr);
     } else {
       existing.setOrigin(0.5, 1.0).setTexture(tex).setFrame(frame)
-        .setPosition(wx, wy);
+        .setScale(scale)
+        .setPosition(wx, wy)
+        .setDepth(depth);
     }
+  }
+
+  /** World position + depth for a crop planted on a farm tile. */
+  _cropAnchor(tile) {
+    const wx = tile.x * TILE_SIZE + TILE_SIZE / 2;
+    // 2px inset from the bottom edge keeps the sprite inside the soil square
+    const wy = tile.y * TILE_SIZE + TILE_SIZE - 2;
+    return { wx, wy, depth: wy };
   }
 
   // VFX helpers
@@ -373,10 +462,11 @@ export class FarmScene extends Phaser.Scene {
   _growPopTween(key) {
     const spr = this._cropSprites.get(key);
     if (!spr) return;
+    const base = CROP_SCALE;
     this.tweens.add({
       targets: spr,
-      scaleX: { from: 0.75 * 1.3, to: 0.75 },
-      scaleY: { from: 0.75 * 1.3, to: 0.75 },
+      scaleX: { from: base * 1.25, to: base },
+      scaleY: { from: base * 1.25, to: base },
       duration: 200,
       ease: 'Back.Out',
     });
@@ -454,19 +544,25 @@ export class FarmScene extends Phaser.Scene {
         continue;
       }
 
-      const wx = tile.x * TILE_SIZE;
-      const wy = tile.y * TILE_SIZE + TILE_SIZE - 3;
+      // Bar sits at the TOP of the tile (above foliage) with depth above the crop
+      // so it is never painted under the plant.
+      const { depth: cropDepth } = this._cropAnchor(tile);
+      const bx = tile.x * TILE_SIZE + 1;
+      const by = tile.y * TILE_SIZE + 1;
+      const bw = TILE_SIZE - 2;
+      const bh = 2;
 
       let bar = this._progressBars.get(key);
       if (!bar) {
-        bar = this.add.graphics().setDepth(3);
+        bar = this.add.graphics();
         this._progressBars.set(key, bar);
       }
+      bar.setDepth(cropDepth + 2);
       bar.clear();
-      bar.fillStyle(0x000000, 0.55);
-      bar.fillRect(wx + 1, wy, TILE_SIZE - 2, 2);
+      bar.fillStyle(0x000000, 0.6);
+      bar.fillRect(bx, by, bw, bh);
       bar.fillStyle(tile.wateredStagesLeft > 0 ? 0xffee44 : 0x44ee66, 1);
-      bar.fillRect(wx + 1, wy, Math.max(0, Math.floor((TILE_SIZE - 2) * progress)), 2);
+      bar.fillRect(bx, by, Math.max(0, Math.floor(bw * progress)), bh);
     }
   }
 
@@ -502,16 +598,87 @@ export class FarmScene extends Phaser.Scene {
 
   // Interaction
 
-  _sendTileAction(tx, ty) {
-    console.log(`[FarmScene] _sendTileAction tx=${tx} ty=${ty} tool=${this._activeTool} room=${!!this._room}`);
-    if (!this._room || tx < 0 || tx >= MAP_TILES || ty < 0 || ty >= MAP_TILES) {
-      console.warn('[FarmScene] _sendTileAction early-return: no room or out of bounds');
-      return;
+  /** Skill / global level from room state (for cast speed). */
+  _skillLevel(skillId = 'farming') {
+    const p = this._room?.state?.players?.get(this._room.sessionId);
+    if (!p) return 1;
+    if (skillId && p.skills?.[skillId]?.level != null) return p.skills[skillId].level;
+    return p.level ?? 1;
+  }
+
+  /**
+   * Start a timed farm action. Completes → network message + VFX.
+   * @param {'harvest'|'till'|'water'|'plant'} type
+   * @param {number} tx
+   * @param {number} ty
+   * @param {{ cropId?: string, toolId?: string }} [extra]
+   */
+  _beginFarmAction(type, tx, ty, extra = {}) {
+    if (!this._room || !this._player || this._channel?.busy) return;
+    if (tx < 0 || tx >= MAP_TILES || ty < 0 || ty >= MAP_TILES) return;
+
+    const key  = `${tx},${ty}`;
+    const tile = this._room.state?.tiles?.get(key);
+
+    // Pre-validate so we don't start a cast that will no-op
+    if (type === 'harvest' && tile?.growthStage !== 5) return;
+    if (type === 'till'    && tile?.tilled) return;
+    if (type === 'water'   && !(tile?.tilled && tile?.cropId && tile.growthStage < 5 && tile.wateredStagesLeft < 3)) return;
+    if (type === 'plant'   && !(tile?.tilled && !tile?.cropId && extra.cropId)) return;
+
+    // Prefer active tool; harvest uses scythe family when equipped for cast/yield feel
+    let toolId = extra.toolId ?? this._activeTool;
+    if (type === 'till' && !isToolFamily(toolId, 'hoe')) toolId = 'hoe';
+    if (type === 'water' && !isToolFamily(toolId, 'watering_can')) toolId = 'watering_can';
+    if (type === 'harvest' && !isToolFamily(toolId, 'scythe')) {
+      // bare-hand harvest still works; no scythe cast bonus
+      toolId = isToolFamily(this._activeTool, 'scythe') ? this._activeTool : null;
     }
 
-    // Place animal — active item is a baby animal in inventory
+    const stillValid = () => {
+      if (!this._active || !this._room) return false;
+      const t = this._room.state?.tiles?.get(key);
+      if (type === 'harvest') return t?.growthStage === 5;
+      if (type === 'till')    return !t?.tilled;
+      if (type === 'water')   return !!(t?.tilled && t?.cropId && t.growthStage < 5 && t.wateredStagesLeft < 3);
+      if (type === 'plant')   return !!(t?.tilled && !t?.cropId);
+      return false;
+    };
+
+    this._channel.start({
+      type,
+      level:  this._skillLevel('farming'),
+      toolId,
+      origin: { x: this._player.x, y: this._player.y },
+      stillValid,
+      onComplete: () => {
+        if (!this._active || !this._room) return;
+        if (!stillValid()) return;
+        if (type === 'harvest') {
+          this._room.send('harvest', { x: tx, y: ty });
+          this._harvestVFX(tx, ty);
+          playSound(this, 'sfx_harvest', { volume: 0.5 });
+        } else if (type === 'till') {
+          this._room.send('till', { x: tx, y: ty });
+          this._tillVFX(tx, ty);
+          playSound(this, 'sfx_till', { volume: 0.5 });
+        } else if (type === 'water') {
+          this._room.send('water', { x: tx, y: ty });
+          playSound(this, 'sfx_water', { volume: 0.5 });
+        } else if (type === 'plant') {
+          this._room.send('plant', { x: tx, y: ty, cropId: extra.cropId });
+          playSound(this, 'sfx_plant', { volume: 0.5 });
+        }
+      },
+    });
+  }
+
+  _sendTileAction(tx, ty) {
+    if (!this._room || this._channel?.busy) return;
+    if (tx < 0 || tx >= MAP_TILES || ty < 0 || ty >= MAP_TILES) return;
+
+    // Place animal — instant (no cast)
     if (this._activeTool === 'pig_baby' || this._activeTool === 'chicken_baby') {
-      // Use the clicked/interacted tile's world centre as placement position
       const px = tx * TILE_SIZE + TILE_SIZE / 2;
       const py = ty * TILE_SIZE + TILE_SIZE / 2;
       this._room.send('place-animal', { animalType: this._activeTool, x: px, y: py });
@@ -520,42 +687,26 @@ export class FarmScene extends Phaser.Scene {
 
     const key  = `${tx},${ty}`;
     const tile = this._room.state?.tiles?.get(key);
-    console.log(`[FarmScene] tile at ${key}:`, tile ? `tilled=${tile.tilled} cropId=${tile.cropId} growthStage=${tile.growthStage}` : 'undefined');
 
-    // Harvest always takes priority — clicking a fully-grown crop harvests it
-    // regardless of which tool is currently selected.
+    // Harvest always takes priority over the held tool
     if (tile?.growthStage === 5) {
-      console.log(`[FarmScene] sending harvest {x:${tx}, y:${ty}}`);
-      this._room.send('harvest', { x: tx, y: ty });
-      this._harvestVFX(tx, ty);
-      playSound(this, 'sfx_harvest', { volume: 0.5 });
+      this._beginFarmAction('harvest', tx, ty, {
+        toolId: isToolFamily(this._activeTool, 'scythe') ? this._activeTool : null,
+      });
       return;
     }
 
-    switch (this._activeTool) {
-      case 'hoe':
-        if (!tile?.tilled) {
-          console.log(`[FarmScene] sending till {x:${tx}, y:${ty}}`);
-          this._room.send('till', { x: tx, y: ty });
-          this._tillVFX(tx, ty);
-          playSound(this, 'sfx_till', { volume: 0.5 });
-        } else {
-          console.log('[FarmScene] hoe: tile already tilled, skipping');
-        }
-        break;
-      case 'watering_can':
-        if (tile?.tilled && !tile.watered) {
-          this._room.send('water', { x: tx, y: ty });
-          playSound(this, 'sfx_water', { volume: 0.5 });
-        }
-        break;
-      default:
-        if (this._activeTool?.endsWith('_seed')) {
-          if (tile?.tilled && !tile.cropId) {
-            this._room.send('plant', { x: tx, y: ty, cropId: this._activeTool.replace('_seed', '') });
-            playSound(this, 'sfx_plant', { volume: 0.5 });
-          }
-        }
+    if (isToolFamily(this._activeTool, 'hoe')) {
+      if (!tile?.tilled) this._beginFarmAction('till', tx, ty, { toolId: this._activeTool });
+    } else if (isToolFamily(this._activeTool, 'watering_can')) {
+      if (tile?.tilled && tile?.cropId && tile.growthStage < 5 && tile.wateredStagesLeft < 3) {
+        this._beginFarmAction('water', tx, ty, { toolId: this._activeTool });
+      }
+    } else if (this._activeTool?.endsWith('_seed') && tile?.tilled && !tile.cropId) {
+      this._beginFarmAction('plant', tx, ty, {
+        cropId: this._activeTool.replace('_seed', ''),
+        toolId: this._activeTool,
+      });
     }
   }
 
@@ -657,15 +808,19 @@ export class FarmScene extends Phaser.Scene {
   update(_time, delta) {
     if (!this._active || !this._player) return;
     this._player.update(delta, this._room, null);
+    this._dayNight?.update(_time, delta);
+    updateWindSway(this, delta);
+
+    this._channel?.update(delta, { x: this._player.x, y: this._player.y });
 
     this._animals.forEach(entity => entity.update(delta));
 
-    if (this._eKey && Phaser.Input.Keyboard.JustDown(this._eKey)) {
-      console.log('[FarmScene] E key JustDown → calling _interactUnderPlayer');
+    // Don't start new interactions while channeling
+    if (this._eKey && Phaser.Input.Keyboard.JustDown(this._eKey) && !this._channel?.busy) {
       this._interactUnderPlayer();
     }
 
-    this._updateNearby();       // replaces _checkInteractionHint
+    this._updateNearby();
     this._updateTileHighlight();
     this._updateProgressBars();
 
@@ -685,17 +840,24 @@ export class FarmScene extends Phaser.Scene {
 
   shutdown() {
     this._active = false;
-    EventBus.removeListener('change-room',         this._onChangeRoom,    this);
+    unregisterScene(this);
+    this._channel?.destroy();
+    this._channel = null;
     EventBus.removeListener('active-item-changed', this._onItem,          this);
     EventBus.removeListener('floor-item-clicked',  this._onFloorClick,    this);
     EventBus.removeListener('chat-input-focused',  this._onChatFocus,     this);
     EventBus.removeListener('mobile-action',       this._onMobileAction,  this);
     EventBus.removeListener('seed-picked',         this._onSeedPicked,    this);
+    EventBus.removeListener('skill-level-up',      this._onLevelUp,       this);
     EventBus.emit('action-context', null);
-    // interaction-gone / interaction-available no longer emitted — hint component removed
+    this._dayNight?.destroy();
+    this._dayNight = null;
+    clearWindSway(this);
     this._tileHighlight?.destroy();
     this._progressBars.forEach(b => b.destroy());
     this._progressBars.clear();
+    this._remotePlayers?.forEach((rp) => rp.destroy());
+    this._remotePlayers?.clear();
     this._player?.destroy();
     this._cropSprites.forEach(s => s.destroy());
     this._cropSprites.clear();

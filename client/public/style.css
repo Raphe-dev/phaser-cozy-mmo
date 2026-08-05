@@ -95,6 +95,7 @@ body {
 .fab-button:active { transform: scale(0.90); background: rgba(60, 60, 60, 0.96); }
 .fab-icon  { font-size: 28px; line-height: 1; }
 .fab-label { font-size: 9px; margin-top: 4px; letter-spacing: 0.5px; text-transform: uppercase; font-weight: 600; }
+.fab-hint  { font-size: 8px; margin-top: 2px; color: rgba(255, 255, 255, 0.45); letter-spacing: 0.4px; }
 
 .fab-enter-active, .fab-leave-active { transition: opacity 0.15s, transform 0.15s; }
 .fab-enter-from,  .fab-leave-to      { opacity: 0; transform: scale(0.7); }

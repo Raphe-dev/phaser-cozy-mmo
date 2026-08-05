@@ -5,6 +5,7 @@ import { FloorItemSchema } from "../schemas/FloorItemSchema.js";
 import { ZoneRoomState } from "../schemas/ZoneRoomState.js";
 import { WEAPON_STATS } from "../../../shared/constants/combat.js";
 import { ENEMY_DEFS } from "../../../shared/constants/enemies.js";
+import { XpManager } from "./XpManager.js";
 import type { ICombatResult, IWeaponStats, IEnemyDef } from "../types/combat.js";
 
 export class CombatManager {
@@ -25,12 +26,13 @@ export class CombatManager {
     const [min, max] = stats.damage;
     const damage = min + Math.floor(Math.random() * (max - min + 1));
 
-    // Apply knockback: push enemy away from player
+    // Apply knockback: push enemy away from player (clamped to world)
     const dx = enemy.x - player.x;
     const dy = enemy.y - player.y;
     const len = Math.sqrt(dx * dx + dy * dy) || 1;
-    enemy.x += (dx / len) * stats.knockback;
-    enemy.y += (dy / len) * stats.knockback;
+    const kb = stats.knockback ?? 12;
+    enemy.x = Math.max(16, Math.min(496, enemy.x + (dx / len) * kb));
+    enemy.y = Math.max(16, Math.min(496, enemy.y + (dy / len) * kb));
 
     enemy.hp = Math.max(0, enemy.hp - damage);
 
@@ -67,9 +69,10 @@ export class CombatManager {
           state.floorItems.set(fi.id, fi);
         }
       }
-      // Award XP and check level-up
-      player.xp += def.xpReward;
-      player.level = Math.max(player.level, Math.floor(Math.sqrt(player.xp / 50)));
+      // Combat skill XP (+ fractional global via XpManager)
+      if (def.xpReward > 0) {
+        XpManager.addSkillXp(player, "combat", def.xpReward, room);
+      }
     }
 
     // Remove from state after die animation (600 ms), then respawn after 30 s

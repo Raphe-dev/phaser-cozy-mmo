@@ -1,19 +1,13 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted } from 'vue';
-import { getStateCallbacks } from '@colyseus/sdk';
-import { EventBus }   from '../../game/EventBus.js';
-import { ITEM_BY_ID } from '@shared/constants/items.js';
+import { playerState, SELLABLE_TYPES } from '../../stores/playerState.js';
+import { iconStyle, tooltipLines, tierBadge } from '../../utils/itemIcon.js';
 
 defineProps({ open: Boolean });
 const emit = defineEmits(['close']);
 
-const allItems    = ref([]);
-const pinnedSlot  = ref(null); // click-pinned item — shows the action tooltip
-let _room         = null;
-let _sessionId    = null;
-
-// Types that can be sold (mirrors MarketModal)
-const SELLABLE_TYPES = new Set(['crop', 'resource', 'animal_product', 'misc', 'seed', 'consumable']);
+const allItems   = playerState.inventoryList;
+const pinnedSlot = ref(null);
 
 const TYPE_COLORS = {
   crop: 'text-green-400', seed: 'text-lime-400', resource: 'text-amber-400',
@@ -21,50 +15,13 @@ const TYPE_COLORS = {
   misc: 'text-gray-400', consumable: 'text-green-300',
 };
 
-const SHEETS = {
-  items: { url: '/assets/assets/ui/items.png',      cols: 10, fw: 16, fh: 16, scale: 2 },
-  seeds: { url: '/assets/assets/farming/seeds.png', cols:  7, fw: 16, fh: 16, scale: 2 },
-  tools: { url: '/assets/assets/farming/tools.png', cols:  5, fw: 32, fh: 32, scale: 1 },
-};
-
-function iconStyle(def, scale = 1) {
-  if (!def) return {};
-  const s = SHEETS[def.spriteKey];
-  if (!s) return {};
-  const col  = def.spriteFrame % s.cols;
-  const row  = Math.floor(def.spriteFrame / s.cols);
-  const sc   = s.scale * scale;
-  return {
-    backgroundImage:    `url(${s.url})`,
-    backgroundRepeat:   'no-repeat',
-    backgroundSize:     `${s.fw * s.cols * sc}px auto`,
-    backgroundPosition: `-${col * s.fw * sc}px -${row * s.fh * sc}px`,
-    imageRendering:     'pixelated',
-    width:  `${s.fw * sc}px`,
-    height: `${s.fh * sc}px`,
-    flexShrink: 0,
-  };
-}
-
+/** @deprecated alias — tooltips now include tier lines */
 function tooltipEffects(def) {
-  if (!def) return [];
-  const lines = [];
-  if (def.healHp)     lines.push(`❤️ +${def.healHp} HP`);
-  if (def.healEnergy) lines.push(`⚡ +${def.healEnergy} Energy`);
-  if (def.desc)       lines.push(def.desc);
-  return lines;
+  return tooltipLines(def);
 }
 
 function isSellable(def) {
   return def && SELLABLE_TYPES.has(def.type) && def.value > 0;
-}
-
-function rebuildItems(inventory) {
-  const next = [];
-  for (const [itemId, entry] of inventory) {
-    next.push({ itemId, quantity: entry.quantity, def: ITEM_BY_ID[itemId] });
-  }
-  allItems.value = next;
 }
 
 const COLS = 4;
@@ -83,49 +40,25 @@ function togglePin(slot) {
 function closePin() { pinnedSlot.value = null; }
 
 function dropItem(slot) {
-  if (!slot || !_room) return;
-  _room.send('drop', { itemId: slot.itemId, qty: 1 });
+  if (!slot) return;
+  playerState.send('drop', { itemId: slot.itemId, qty: 1 });
   closePin();
 }
 
 function useItem(slot) {
-  if (!slot?.def?.usable || !_room) return;
-  _room.send('use-item', { itemId: slot.itemId });
+  if (!slot?.def?.usable) return;
+  playerState.send('use-item', { itemId: slot.itemId });
   closePin();
 }
 
 function sellItem(slot, qty) {
-  if (!slot || !_room || qty < 1) return;
-  _room.send('sell', { itemId: slot.itemId, qty });
+  if (!slot || qty < 1) return;
+  playerState.send('sell', { itemId: slot.itemId, qty });
   closePin();
 }
 
-function onRoomReady({ room, sessionId }) {
-  _room = room; _sessionId = sessionId;
-  const $ = getStateCallbacks(room);
-  const myPlayer = room.state.players.get(sessionId);
-  if (!myPlayer) return;
-  rebuildItems(myPlayer.inventory);
-  $(myPlayer.inventory).onAdd((item) => {
-    $(item).listen('quantity', () => rebuildItems(myPlayer.inventory));
-    rebuildItems(myPlayer.inventory);
-  });
-  $(myPlayer.inventory).onRemove(() => rebuildItems(myPlayer.inventory));
-  room.onStateChange(() => {
-    const p = room.state.players?.get(sessionId);
-    if (p) rebuildItems(p.inventory);
-  });
-}
-
-onMounted(() => {
-  EventBus.on('room-ready', onRoomReady);
-  if (EventBus.lastRoomReady) onRoomReady(EventBus.lastRoomReady);
-  window.addEventListener('click', closePin);
-});
-onUnmounted(() => {
-  EventBus.removeListener('room-ready', onRoomReady);
-  window.removeEventListener('click', closePin);
-});
+onMounted(() => window.addEventListener('click', closePin));
+onUnmounted(() => window.removeEventListener('click', closePin));
 </script>
 
 <template>
@@ -136,13 +69,11 @@ onUnmounted(() => {
       @click.self="emit('close')"
     >
       <div class="bg-gray-900 border border-gray-600 rounded-lg p-4 w-72 shadow-2xl relative">
-        <!-- Header -->
         <div class="flex items-center justify-between mb-3">
           <span class="text-white font-semibold text-sm">🎒 Inventory</span>
           <button class="text-gray-400 hover:text-white text-lg leading-none" @click="emit('close')">×</button>
         </div>
 
-        <!-- Pinned tooltip — same style as ItemBar action panel, floats LEFT of modal -->
         <Transition name="tip">
           <div
             v-if="pinnedSlot"
@@ -150,7 +81,6 @@ onUnmounted(() => {
                    rounded-lg p-3 shadow-2xl pointer-events-auto z-10 select-none"
             @click.stop
           >
-            <!-- Big icon + name -->
             <div class="flex items-center gap-2 mb-2">
               <div :style="iconStyle(pinnedSlot.def, 1.5)" />
               <span class="text-white text-xs font-bold leading-tight">
@@ -158,7 +88,6 @@ onUnmounted(() => {
               </span>
             </div>
 
-            <!-- Type badge + value -->
             <div v-if="pinnedSlot.def?.type" class="mb-2">
               <span
                 class="text-[9px] font-semibold uppercase"
@@ -169,7 +98,6 @@ onUnmounted(() => {
               </span>
             </div>
 
-            <!-- Effects / description -->
             <div v-if="tooltipEffects(pinnedSlot.def).length" class="mb-2 flex flex-col gap-0.5">
               <span
                 v-for="(line, li) in tooltipEffects(pinnedSlot.def)"
@@ -178,7 +106,6 @@ onUnmounted(() => {
               >{{ line }}</span>
             </div>
 
-            <!-- Actions -->
             <div class="flex flex-col gap-1 pt-2 border-t border-gray-700">
               <button
                 v-if="pinnedSlot.def?.usable"
@@ -212,12 +139,10 @@ onUnmounted(() => {
               >🗑 Drop (×1)</button>
             </div>
 
-            <!-- Qty -->
             <p class="text-gray-600 text-[9px] mt-1.5 text-right">×{{ pinnedSlot.quantity }}</p>
           </div>
         </Transition>
 
-        <!-- Grid 4 × 9 -->
         <div class="grid gap-1" style="grid-template-columns: repeat(4, 1fr)">
           <div
             v-for="(slot, i) in slots"
@@ -233,10 +158,17 @@ onUnmounted(() => {
             :title="slot ? (slot.def?.name ?? slot.itemId) : ''"
             @click.stop="togglePin(slot)"
           >
-            <div v-if="slot && slot.def" :style="iconStyle(slot.def)" />
-            <span v-else-if="slot" class="text-[7px] text-gray-400 text-center px-0.5">{{ slot.itemId }}</span>
+            <div
+              v-if="slot"
+              :style="iconStyle(slot.def || { name: slot.itemId, type: 'misc' })"
+            />
 
-            <!-- Quantity badge -->
+            <span
+              v-if="slot && tierBadge(slot.def)"
+              class="absolute top-0.5 right-0.5 text-[8px] font-bold text-amber-300
+                     bg-gray-950/80 px-0.5 rounded-sm leading-tight"
+            >{{ tierBadge(slot.def) }}</span>
+
             <span
               v-if="slot && slot.quantity > 1"
               class="absolute bottom-0.5 right-0.5 text-[9px] text-white font-bold bg-gray-900/70 px-0.5 rounded-sm"

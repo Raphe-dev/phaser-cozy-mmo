@@ -1,5 +1,6 @@
 import { Schema, type, MapSchema } from "@colyseus/schema";
 import { InventoryItemSchema } from "./InventoryItemSchema.js";
+import { SkillsSchema } from "./SkillsSchema.js";
 
 export class PlayerSchema extends Schema {
   @type("string")  sessionId:   string = "";
@@ -16,6 +17,9 @@ export class PlayerSchema extends Schema {
   @type("string")  currentRoom:    string = "town";
   @type("string")  lastMessage:    string = '';
   @type("uint32")  lastMessageAt:  number = 0;
+
+  @type(SkillsSchema)
+  skills: SkillsSchema = new SkillsSchema();
 
   @type({ map: InventoryItemSchema })
   inventory: MapSchema<InventoryItemSchema> = new MapSchema<InventoryItemSchema>();

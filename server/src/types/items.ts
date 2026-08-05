@@ -12,4 +12,9 @@ export interface IItemDef {
   usable?: boolean;
   healHp?: number;
   healEnergy?: number;
+  /** Tool progression — family matches zone toolRequired (axe, pickaxe, …). */
+  toolFamily?: string;
+  /** 1 basic · 2 iron · 3 steel */
+  tier?: number;
+  desc?: string;
 }

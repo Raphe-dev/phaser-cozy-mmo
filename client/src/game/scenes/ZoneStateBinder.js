@@ -9,6 +9,8 @@ import { Enemy }         from '../entities/Enemy.js';
 import { ResourceNode }  from '../entities/ResourceNode.js';
 import { FloorItem }     from '../entities/FloorItem.js';
 import { EventBus }      from '../EventBus.js';
+import { floatText }     from '../WorldText.js';
+import { COMBAT }        from '@shared/constants/combat.js';
 
 const WORLD_PX = 512;
 
@@ -75,7 +77,11 @@ export function bindZoneState(scene, room) {
     $(es).listen('x',     () => { if (scene._active) enemy.syncTo(es); });
     $(es).listen('y',     () => { if (scene._active) enemy.syncTo(es); });
     $(es).listen('hp',    (v) => { if (scene._active) enemy.updateHpBar(v, es.maxHp); });
-    $(es).listen('state', (v) => { if (scene._active && v === 'dead') enemy.die(); });
+    $(es).listen('state', (v) => {
+      if (!scene._active) return;
+      // windup / attack telegraphs + death
+      enemy.onCombatState(v);
+    });
   };
   $(room.state.enemies).onAdd(addEnemy);
   room.state.enemies?.forEach(addEnemy);
@@ -90,12 +96,20 @@ export function bindZoneState(scene, room) {
     if (!scene._active || scene._resources.has(key)) return;
     const node = new ResourceNode(scene, rs);
     scene._resources.set(key, node);
-    $(rs).listen('hp',       (v) => { if (scene._active) node.onHit(v, rs.maxHp); });
-    $(rs).listen('depleted', (v) => { if (scene._active && v) node.onDeplete(); });
+    $(rs).listen('hp', (v) => { if (scene._active) node.onHit(v, rs.maxHp); });
+    $(rs).listen('depleted', (v) => {
+      if (!scene._active) return;
+      if (v) node.onDeplete();
+      else node.onRespawn(rs.hp, rs.maxHp);
+    });
   };
   $(room.state.resources).onAdd(addResource);
   room.state.resources?.forEach(addResource);
   room.onStateChange((state) => { if (scene._active) state.resources?.forEach(addResource); });
+  $(room.state.resources).onRemove((_rs, key) => {
+    scene._resources.get(key)?.destroy();
+    scene._resources.delete(key);
+  });
 
   // ── Floor Items ────────────────────────────────────────────────────────
   const addFloorItem = (fi, id) => {
@@ -122,24 +136,63 @@ export function bindZoneState(scene, room) {
   });
 
   // ── Messages ───────────────────────────────────────────────────────────
-  room.onMessage('hit-confirmed', ({ enemyId, damage }) => {
-    if (scene._active) scene._enemies.get(enemyId)?.showDamage(damage);
+  room.onMessage('player-swing', (payload = {}) => {
+    if (!scene._active) return;
+    const { sessionId, tx, ty, dir } = payload;
+    if (!sessionId || sessionId === room.sessionId) return;
+    scene._remotePlayers.get(sessionId)?.playSwing({ tx, ty, dir });
   });
-  room.onMessage('player-damaged', ({ damage, hp }) => {
-    if (scene._active) EventBus.emit('player-damaged', { amount: damage, remainingHp: hp });
+  room.onMessage('hit-confirmed', ({ enemyId, damage, killed, xp }) => {
+    if (!scene._active) return;
+    const enemy = scene._enemies.get(enemyId);
+    if (enemy) {
+      enemy.showHit();
+      enemy.showDamage(damage);
+    }
+    // XP popup on kill (DOM float — crisp)
+    if (killed && xp > 0 && scene._player) {
+      floatText(scene, scene._player.x, scene._player.y - 36, `+${xp} XP`, {
+        color: '#a78bfa',
+        rise: 48,
+        duration: 1100,
+      });
+    }
   });
-  room.onMessage('player-died', () => {
-    if (scene._active) EventBus.emit('player-died', {});
+  room.onMessage('player-damaged', (payload = {}) => {
+    if (!scene._active) return;
+    const { damage, hp, fromX, fromY, knockback } = payload;
+    EventBus.emit('player-damaged', { amount: damage, remainingHp: hp });
+    scene._player?.applyHit({ damage, fromX, fromY, knockback });
+    // Light camera shake only (no full-screen flash)
+    scene.cameras?.main?.shake(
+      COMBAT.cameraShakeDurationMs ?? 80,
+      COMBAT.cameraShakeIntensity ?? 0.0012,
+    );
+  });
+  room.onMessage('player-died', (payload = {}) => {
+    if (!scene._active) return;
+    EventBus.emit('player-died', payload);
+    scene._player?.applyDeath(payload);
+    // Soft shake on death — no white camera flash
+    scene.cameras?.main?.shake(120, 0.002);
   });
   room.onMessage('gather-yield', ({ itemId, qty, x, y }) => {
-    if (scene._active) scene._showGatherText(itemId, qty, x, y);
-  });
-  room.onMessage('gather-failed', ({ reason, tool }) => {
     if (!scene._active) return;
-    const msg = reason === 'no_tool'   ? `Need a ${tool}!`
+    // Node finished — end multi-hit auto loop (avoid a phantom extra cast)
+    scene._stopAutoGather?.();
+    scene._showGatherText(itemId, qty, x, y);
+  });
+  room.onMessage('gather-failed', ({ reason, tool } = {}) => {
+    if (!scene._active) return;
+    // Stop multi-hit auto-loop
+    scene.onGatherFailed?.({ reason, tool });
+    const toolName = tool
+      ? ((typeof tool === 'string' && tool) || 'tool')
+      : 'tool';
+    const msg = reason === 'no_tool'   ? `Need a ${toolName} in your inventory!`
               : reason === 'no_energy' ? 'Too tired to gather!'
               : 'Cannot gather here';
-    EventBus.emit('interaction-available', { label: msg });
+    EventBus.emit('toast', { message: msg, type: 'warning' });
   });
   room.onMessage('trade-request', ({ tradeId, fromSessionId }) => {
     EventBus.emit('trade-incoming', { tradeId, fromSessionId, room });

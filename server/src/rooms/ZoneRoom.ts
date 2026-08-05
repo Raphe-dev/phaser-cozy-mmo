@@ -8,9 +8,19 @@ import { ZoneManager } from "../managers/ZoneManager.js";
 import { EnemyManager } from "../managers/EnemyManager.js";
 import { CombatManager } from "../managers/CombatManager.js";
 import { InventoryManager } from "../managers/InventoryManager.js";
+import { XpManager } from "../managers/XpManager.js";
+import { DayNightManager } from "../managers/DayNightManager.js";
 import { ZONE_CONFIGS } from "../../../shared/constants/zones.js";
 import { WEAPON_STATS } from "../../../shared/constants/combat.js";
-import { ITEM_BY_ID } from "../../../shared/constants/items.js";
+import { ENEMY_DEFS } from "../../../shared/constants/enemies.js";
+import { ITEM_BY_ID, bestToolId, hasToolFamily } from "../../../shared/constants/items.js";
+import {
+  XP_AWARDS,
+  skillForResource,
+  xpForResourceDeplete,
+} from "../../../shared/constants/skills.js";
+import { gatherHitPower, rollYield } from "../../../shared/constants/actions.js";
+import type { SkillId } from "../schemas/SkillsSchema.js";
 import type { RoomType, IZoneConfig } from "../types/rooms.js";
 import type { IWeaponStats } from "../types/combat.js";
 import type { IItemDef } from "../types/items.js";
@@ -31,6 +41,10 @@ export class ZoneRoom extends Room {
   private readonly _waypoints:     Map<string, { x: number; y: number }>  = new Map();
   private readonly _atkCooldowns:  Map<string, number>                    = new Map();
   private readonly _enemyAtkCd:    Map<string, number>                    = new Map();
+  /** enemyId → windup/attack phase end timestamp. */
+  private readonly _enemyPhaseEnds: Map<string, number>                   = new Map();
+  /** sessionId → last damage timestamp (i-frames). */
+  private readonly _playerIframes: Map<string, number>                    = new Map();
   private readonly _playerUserIds: Map<string, string>                    = new Map();
 
   private get zoneState(): ZoneRoomState { return this.state as ZoneRoomState; }
@@ -46,7 +60,10 @@ export class ZoneRoom extends Room {
 
     // Enemy AI tick every 200 ms
     this.clock.setInterval(() =>
-      EnemyManager.aiTick(this.zoneState, this, this._wanderTimers, this._waypoints, this._enemyAtkCd),
+      EnemyManager.aiTick(
+        this.zoneState, this, this._wanderTimers, this._waypoints,
+        this._enemyAtkCd, this._playerIframes, this._enemyPhaseEnds,
+      ),
     200);
 
     // Energy regen: +2 every 3 s (full 0→100 in ~2.5 min)
@@ -59,6 +76,7 @@ export class ZoneRoom extends Room {
     }, 3000);
 
     this.registerHandlers();
+    DayNightManager.attachRoom(this);
     console.log(`🗺️  ZoneRoom created — zone: ${this.zoneType}`);
   }
 
@@ -75,18 +93,18 @@ export class ZoneRoom extends Room {
 
     await InventoryManager.applyInventory(player, options);
     this.zoneState.players.set(client.sessionId, player);
+    DayNightManager.sendTo(client);
     console.log(`🗺️  ${player.username} joined ${this.zoneType}`);
   }
 
   onLeave(client: Client, _code?: number) {
     const player = this.zoneState.players.get(client.sessionId);
     const userId = this._playerUserIds.get(client.sessionId) ?? '';
-    if (player && userId) {
-      InventoryManager.saveToDb(userId, player).catch(err =>
-        console.error('[ZoneRoom] inventory save failed:', err));
-    }
+    // Session store (sync) + Mongo (async). Do NOT await — Colyseus reconnection.
+    if (player && userId) InventoryManager.persistOnLeave(userId, player);
     this.zoneState.players.delete(client.sessionId);
     this._atkCooldowns.delete(client.sessionId);
+    this._playerIframes.delete(client.sessionId);
     this._playerUserIds.delete(client.sessionId);
   }
 
@@ -119,10 +137,15 @@ export class ZoneRoom extends Room {
       const rx = res.x * 16 + 8, ry = res.y * 16 + 8;
       if (dist(player.x, player.y, rx, ry) > REACH_GATHER) return;
 
-      // Tool requirement
-      if (spawn.toolRequired && !player.inventory.has(spawn.toolRequired)) {
-        client.send('gather-failed', { reason: 'no_tool', tool: spawn.toolRequired });
-        return;
+      // Tool requirement — any tier of the family counts (axe / iron_axe / steel_axe)
+      const invIds = Array.from(player.inventory.keys());
+      let usedToolId: string | null = null;
+      if (spawn.toolRequired) {
+        if (!hasToolFamily(invIds, spawn.toolRequired)) {
+          client.send('gather-failed', { reason: 'no_tool', tool: spawn.toolRequired });
+          return;
+        }
+        usedToolId = bestToolId(invIds, spawn.toolRequired);
       }
 
       // Energy check
@@ -131,15 +154,20 @@ export class ZoneRoom extends Room {
         return;
       }
 
-      // Deduct energy, reduce node HP
+      // Deduct energy; higher-tier tools deal more node HP per swing
       player.energy = Math.max(0, player.energy - spawn.energyCost);
-      res.hp        = Math.max(0, res.hp - 1);
+      const hit = gatherHitPower(usedToolId);
+      res.hp = Math.max(0, res.hp - hit);
+
+      const skill = skillForResource(spawn) as SkillId;
+      XpManager.addSkillXp(player, skill, XP_AWARDS.gatherHit, this);
 
       if (res.hp <= 0) {
-        // Award yield and mark depleted
-        const qty = Math.floor(Math.random() * (spawn.yieldMax - spawn.yieldMin + 1)) + spawn.yieldMin;
+        // Award yield (tier bonus) and mark depleted
+        const qty = rollYield(spawn.yieldMin, spawn.yieldMax, usedToolId);
         InventoryManager.addItem(player, res.type, qty);
         client.send('gather-yield', { itemId: res.type, qty, x: rx, y: ry });
+        XpManager.addSkillXp(player, skill, xpForResourceDeplete(spawn), this);
         ZoneManager.scheduleRespawn(this, res, config);
       }
     });
@@ -196,6 +224,21 @@ export class ZoneRoom extends Room {
       InventoryManager.removeItem(player, itemId, 1);
     });
 
+    // ── Attack swipe VFX (broadcast so other clients see the swing) ───────
+    this.onMessage("swing", (client, data: {
+      x?: number; y?: number; tx?: number | null; ty?: number | null; dir?: string;
+    } = {}) => {
+      if (!this.zoneState.players.has(client.sessionId)) return;
+      this.broadcast("player-swing", {
+        sessionId: client.sessionId,
+        x:  data.x,
+        y:  data.y,
+        tx: data.tx ?? null,
+        ty: data.ty ?? null,
+        dir: data.dir === "left" ? "left" : "right",
+      }, { except: client });
+    });
+
     // ── Attack enemy ──────────────────────────────────────────────────────
     this.onMessage("attack", (client, { enemyId }: { enemyId: string }) => {
       const player = this.zoneState.players.get(client.sessionId);
@@ -212,10 +255,18 @@ export class ZoneRoom extends Room {
       if (now - (this._atkCooldowns.get(client.sessionId) ?? 0) < stats.cooldownMs) return;
       this._atkCooldowns.set(client.sessionId, now);
       const result = CombatManager.playerHitsEnemy(player, enemy, weaponId);
-      client.send("hit-confirmed", { enemyId, damage: result.damage });
       if (result.killed) {
+        const def = (ENEMY_DEFS as Record<string, { xpReward?: number }>)[enemy.type];
+        client.send("hit-confirmed", {
+          enemyId,
+          damage: result.damage,
+          killed: true,
+          xp: def?.xpReward ?? 0,
+        });
         CombatManager.killEnemy(enemy, player, this.zoneState, this, () =>
           EnemyManager.spawnEnemies(this.zoneState, this.zoneType));
+      } else {
+        client.send("hit-confirmed", { enemyId, damage: result.damage, killed: false });
       }
     });
 

@@ -3,6 +3,7 @@ import { ref, computed, onMounted, onUnmounted } from 'vue';
 import { EventBus }       from '../../game/EventBus.js';
 import { ITEM_CATALOGUE } from '@shared/constants/items.js';
 import { ANIMAL_DEFS, BABY_ANIMAL_IDS } from '@shared/constants/animals.js';
+import { iconStyle, tooltipLines, tierBadge } from '../../utils/itemIcon.js';
 
 defineProps({ open: Boolean });
 const emit = defineEmits(['close']);
@@ -24,6 +25,13 @@ const shopItems = computed(() =>
   ITEM_CATALOGUE
     .filter(i => i.type === tab.value && i.value > 0)
     .filter(i => !search.value || i.name.toLowerCase().includes(search.value.toLowerCase()))
+    .slice()
+    .sort((a, b) => {
+      const fa = a.toolFamily || a.id;
+      const fb = b.toolFamily || b.id;
+      if (fa !== fb) return String(fa).localeCompare(String(fb));
+      return (a.tier || 0) - (b.tier || 0);
+    })
 );
 
 const animalItems = computed(() =>
@@ -31,28 +39,6 @@ const animalItems = computed(() =>
     .map(id => ANIMAL_DEFS[id])
     .filter(a => !search.value || a.displayName.toLowerCase().includes(search.value.toLowerCase()))
 );
-
-const SHEETS = {
-  items: { url: '/assets/assets/ui/items.png',      cols: 10, fw: 16, fh: 16, scale: 2 },
-  seeds: { url: '/assets/assets/farming/seeds.png', cols:  7, fw: 16, fh: 16, scale: 2 },
-  tools: { url: '/assets/assets/farming/tools.png', cols:  5, fw: 32, fh: 32, scale: 1 },
-};
-
-function iconStyle(def) {
-  const s = SHEETS[def.spriteKey];
-  if (!s) return {};
-  const col = def.spriteFrame % s.cols;
-  const row = Math.floor(def.spriteFrame / s.cols);
-  return {
-    backgroundImage:    `url(${s.url})`,
-    backgroundRepeat:   'no-repeat',
-    backgroundSize:     `${s.fw * s.cols * s.scale}px auto`,
-    backgroundPosition: `-${col * s.fw * s.scale}px -${row * s.fh * s.scale}px`,
-    imageRendering:     'pixelated',
-    width:  `${s.fw * s.scale}px`,
-    height: `${s.fh * s.scale}px`,
-  };
-}
 
 function buy(item) {
   if (!_room) return;
@@ -123,8 +109,16 @@ onUnmounted(() => EventBus.removeListener('room-ready', onRoomReady));
 
             <!-- Info -->
             <div class="flex-1 min-w-0">
-              <div class="text-white text-xs font-medium truncate">{{ item.name }}</div>
+              <div class="text-white text-xs font-medium truncate">
+                {{ item.name }}
+                <span v-if="tierBadge(item)" class="text-amber-300 text-[9px] ml-1">{{ tierBadge(item) }}</span>
+              </div>
               <div class="text-gray-400 text-[9px] truncate leading-tight">{{ item.desc }}</div>
+              <div
+                v-for="(line, li) in tooltipLines(item).filter(l => l.startsWith('⚡') || l.startsWith('💥') || l.startsWith('📦'))"
+                :key="li"
+                class="text-sky-300/90 text-[8px] leading-tight"
+              >{{ line }}</div>
               <div class="text-yellow-400 text-[10px] font-semibold mt-0.5">{{ item.value }} G</div>
             </div>
 

@@ -1036,12 +1036,12 @@ Items with `requiresWorkbench: false` can be crafted from the **inventory screen
 ## 🗂️ Updated Checklist
 
 - [x] Phase 0–13 — (see `new_plan.md`)
-- [ ] Phase 14 — Global Day/Night Cycle (1 real hour = 1 game day, server-authoritative)
+- [x] Phase 14 — Global Day/Night Cycle (1 real hour = 1 game day, server-authoritative)
 - [ ] Phase 15 — Tiled Map Pipeline (TilemapGPULayer, collision tiles, tree stump/respawn)
 - [ ] Phase 16 — Farm Building (fences, paths, placed objects, build mode UI)
-- [ ] Phase 17 — Character Sheet & Skill XP (Farming / Mining / Woodcutting / Combat)
+- [x] Phase 17 — Character Sheet & Skill XP (Farming / Mining / Woodcutting / Combat) — core shipped; tool tiers still open
 - [ ] Phase 18 — Animal Interaction Panel & Produces (pet/feed/info, egg/milk floor drops)
-- [ ] Phase 19 — Weather System (rain auto-waters crops, storm debuffs, snow slows — visual particles + camera tint)
+- [x] Phase 19 — Weather System (rain auto-waters crops, storm growth mod, visual particles; living-world juice + crossfade; snow deferred to seasons)
 - [ ] Phase 20 — Seasons (4 × 7-day seasons, crop restrictions, seasonal palette, wither on season end)
 - [ ] Phase 21 — Fishing Minigame (Fishing skill, water tiles, bar-timing Vue overlay, weighted fish loot)
 - [ ] Phase 22 — Dynamic Torch Lighting (dark overlay + FilterMask punch-through, torches, lantern, mine darkness)

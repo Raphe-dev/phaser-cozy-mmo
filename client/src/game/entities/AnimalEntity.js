@@ -1,5 +1,6 @@
 import * as Phaser from 'phaser';
 import { ANIMAL_DEFS } from '@shared/constants/animals.js';
+import { ANIMAL_SCALE } from '../visualConfig.js';
 
 // First frame of each walk direction — used to hold idle pose
 const DIR_IDLE_FRAME = { walkDown: 0, walkUp: 4, walkLeft: 8, walkRight: 12 };
@@ -22,6 +23,7 @@ export class AnimalEntity {
 
     this.sprite = scene.add.sprite(schema.x, schema.y, def.spriteKey)
       .setOrigin(0.5, 1.0)
+      .setScale(ANIMAL_SCALE)
       .setDepth(schema.y);
 
     this._registerAnims(scene, def);

@@ -4,13 +4,14 @@ import { colyseusService } from '../ColyseusClient.js';
 const PLAYER_LAYERS = ['body', 'hair', 'top', 'bottom', 'shoes', 'hat'];
 
 // Bat animation definitions — frameRate in fps (1000 / ms_per_frame)
+// Idle uses the wing-flap row so hovering bats still look alive.
 const BAT_ANIMS = [
-  { key: 'bat_purple_idle',       frames: [16, 16, 16, 16], frameRate: 4,  repeat: -1 },
-  { key: 'bat_purple_walk_down',  frames: [0,  1,  2,  3],  frameRate: 5,  repeat: -1 },
-  { key: 'bat_purple_walk_up',    frames: [4,  5,  6,  7],  frameRate: 5,  repeat: -1 },
-  { key: 'bat_purple_walk_left',  frames: [8,  9,  10, 11], frameRate: 5,  repeat: -1 },
-  { key: 'bat_purple_walk_right', frames: [12, 13, 14, 15], frameRate: 5,  repeat: -1 },
-  { key: 'bat_purple_die',        frames: [20, 21, 22, 23], frameRate: 7,  repeat:  0 },
+  { key: 'bat_purple_idle',       frames: [16, 17, 18, 19], frameRate: 8,  repeat: -1 },
+  { key: 'bat_purple_walk_down',  frames: [0,  1,  2,  3],  frameRate: 10, repeat: -1 },
+  { key: 'bat_purple_walk_up',    frames: [4,  5,  6,  7],  frameRate: 10, repeat: -1 },
+  { key: 'bat_purple_walk_left',  frames: [8,  9,  10, 11], frameRate: 10, repeat: -1 },
+  { key: 'bat_purple_walk_right', frames: [12, 13, 14, 15], frameRate: 10, repeat: -1 },
+  { key: 'bat_purple_die',        frames: [20, 21, 22, 23], frameRate: 8,  repeat:  0 },
 ];
 
 export class Preloader extends Phaser.Scene {
@@ -55,7 +56,24 @@ export class Preloader extends Phaser.Scene {
     // items.png: 16×16 per frame, 10 cols  |  seeds.png: 16×16, 7 cols
     this.load.spritesheet('items', 'ui/items.png',        { frameWidth: 16, frameHeight: 16 });
     this.load.spritesheet('seeds', 'farming/seeds.png',   { frameWidth: 16, frameHeight: 16 });
+    // Legacy bag/churn sheet (kept for any old refs)
     this.load.spritesheet('tools', 'farming/tools.png',   { frameWidth: 32, frameHeight: 32 });
+    // Farm tool tiers: 5 cols × 3 rows (basic / iron / steel), 32×32
+    this.load.spritesheet('farm_tools', 'farming/farm_tools.png', { frameWidth: 32, frameHeight: 32 });
+
+    // Decorative props (farm dressing)
+    // scarecrows.png 96×96 → 32×32 frames (3×3)
+    this.load.spritesheet('scarecrows', 'farming/scarecrows.png', {
+      frameWidth: 32, frameHeight: 32,
+    });
+    // tree_shake.png 128×256 → 32×32 frames (decor / wind sway)
+    this.load.spritesheet('tree_shake', 'tiles/tree_shake.png', {
+      frameWidth: 32, frameHeight: 32,
+    });
+    // Chopable nodes: deciduous tree, stump, pine, pine stump (32×32, 4 frames)
+    this.load.spritesheet('tree_nodes', 'tiles/tree_nodes.png', {
+      frameWidth: 32, frameHeight: 32,
+    });
 
     // Sound effects (gracefully skipped if files are absent — add to assets/assets/sfx/)
     this.load.setPath('assets/assets/sfx');

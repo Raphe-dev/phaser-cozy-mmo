@@ -2,6 +2,7 @@ import { PlayerFarm } from "../models/PlayerFarm.js";
 import { FarmRoomState } from "../schemas/FarmRoomState.js";
 import { FarmTileSchema } from "../schemas/FarmTileSchema.js";
 import { CROP_BY_ID } from "../../../shared/constants/crops.js";
+import { DayNightManager } from "./DayNightManager.js";
 
 export class FarmManager {
 
@@ -62,20 +63,43 @@ export class FarmManager {
    * Growth tick — called every second.
    * Each planted tile advances one stage when enough time has elapsed since
    * the stage started (plantedAt).  Watering reduces the required time by 50%.
+   * Global weather multiplies growth rate (sunny faster, storm slower).
    */
   static tick(state: FarmRoomState): void {
     const now = Date.now();
+    const growthMod = Math.max(0.25, DayNightManager.getGrowthModifier());
+
+    // Rain / storm auto-waters tilled crops (refreshes water counter while wet).
+    if (DayNightManager.isWet()) {
+      this.applyRainWater(state);
+    }
+
     for (const [, tile] of state.tiles) {
       if (!tile.tilled || !tile.cropId || tile.growthStage >= 5) continue;
       const def = (CROP_BY_ID as Record<string, { growTimePerStageMs: number }>)[tile.cropId];
       if (!def) continue;
       // Watering gives 2× growth speed for up to 3 stage advances (wateredStagesLeft counter)
-      const stageMs = tile.wateredStagesLeft > 0 ? def.growTimePerStageMs * 0.5 : def.growTimePerStageMs;
+      const wateredMul = tile.wateredStagesLeft > 0 ? 0.5 : 1;
+      const stageMs = (def.growTimePerStageMs * wateredMul) / growthMod;
       if (now - tile.plantedAt >= stageMs) {
         tile.growthStage        = (tile.growthStage + 1) as 0 | 1 | 2 | 3 | 4 | 5;
         tile.wateredStagesLeft  = Math.max(0, tile.wateredStagesLeft - 1);
         tile.watered            = tile.wateredStagesLeft > 0; // stays blue until counter runs out
         tile.plantedAt          = now; // reset stage clock
+      }
+    }
+  }
+
+  /**
+   * Keep tilled crops watered while rain/storm is active.
+   * Cheap enough to run each growth tick (only sets schema fields when needed).
+   */
+  static applyRainWater(state: FarmRoomState): void {
+    for (const [, tile] of state.tiles) {
+      if (!tile.tilled || !tile.cropId) continue;
+      if (tile.wateredStagesLeft < 3) {
+        tile.wateredStagesLeft = 3;
+        tile.watered = true;
       }
     }
   }

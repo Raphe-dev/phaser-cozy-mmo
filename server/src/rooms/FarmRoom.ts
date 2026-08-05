@@ -8,9 +8,14 @@ import { InventoryItemSchema } from "../schemas/InventoryItemSchema.js";
 import { InventoryManager } from "../managers/InventoryManager.js";
 import { FarmManager } from "../managers/FarmManager.js";
 import { AnimalManager } from "../managers/AnimalManager.js";
+import { XpManager } from "../managers/XpManager.js";
+import { FarmRoomRegistry } from "../managers/FarmRoomRegistry.js";
+import { DayNightManager } from "../managers/DayNightManager.js";
 import { CROP_BY_ID } from "../../../shared/constants/crops.js";
-import { ITEM_BY_ID } from "../../../shared/constants/items.js";
+import { ITEM_BY_ID, bestToolId } from "../../../shared/constants/items.js";
 import { ANIMAL_DEFS, BABY_ANIMAL_IDS } from "../../../shared/constants/animals.js";
+import { XP_AWARDS } from "../../../shared/constants/skills.js";
+import { rollYield } from "../../../shared/constants/actions.js";
 
 const FARM_BOUNDS   = 511;
 const REACH_PX      = 256; // covers entire visible area at 2× zoom (128px per side + margin)
@@ -35,9 +40,9 @@ export class FarmRoom extends Room {
   // to load as empty on the second visit.
   autoDispose = false;
 
-  // Colyseus will only match joinOrCreate to a room with the same ownerId,
-  // ensuring each player gets their own isolated farm instance.
-  filterBy = ['ownerId'];
+  // NOTE: Do NOT rely on filterBy / joinOrCreate for owner isolation in
+  // Colyseus 0.17 + defineRoom — filtering is unreliable. Isolation is via
+  // FarmRoomRegistry (ownerId → roomId) + client joinById / create.
 
   private get farmState(): FarmRoomState { return this.state as FarmRoomState; }
 
@@ -60,6 +65,11 @@ export class FarmRoom extends Room {
 
     await FarmManager.loadOrCreate(this.farmState.ownerId, this.farmState);
 
+    // Publish so visitors can joinById this exact instance
+    if (this.farmState.ownerId) {
+      FarmRoomRegistry.register(this.farmState.ownerId, this.roomId);
+    }
+
     this.clock.setInterval(() => FarmManager.tick(this.farmState), TICK_MS);
     this.clock.setInterval(() => {
       FarmManager.save(this.farmState.ownerId, this.farmState)
@@ -78,7 +88,8 @@ export class FarmRoom extends Room {
     }, 60_000 * 20);
 
     this.registerHandlers();
-    console.log(`🌾 FarmRoom created — owner: ${this.farmState.ownerId}`);
+    DayNightManager.attachRoom(this);
+    console.log(`🌾 FarmRoom created — owner: ${this.farmState.ownerId} roomId=${this.roomId}`);
   }
 
   async onJoin(client: Client, options: Record<string, any> = {}) {
@@ -92,10 +103,15 @@ export class FarmRoom extends Room {
     const userId = (options.userId as string | undefined) ?? options.username ?? '';
     this._playerUserIds.set(client.sessionId, userId);
 
+    // If room was created without ownerId (shouldn't happen), lock to first joiner
+    if (!this.farmState.ownerId && userId) {
+      this.farmState.ownerId = userId;
+      FarmRoomRegistry.register(userId, this.roomId);
+    }
+
     if (!this._ownerSessionId) {
-      if (!this.farmState.ownerId || userId === this.farmState.ownerId) {
+      if (userId && userId === this.farmState.ownerId) {
         this._ownerSessionId = client.sessionId;
-        if (!this.farmState.ownerId) this.farmState.ownerId = userId || client.sessionId;
       }
     }
 
@@ -103,6 +119,7 @@ export class FarmRoom extends Room {
     await InventoryManager.applyInventory(player, options);
 
     this.farmState.players.set(client.sessionId, player);
+    DayNightManager.sendTo(client);
     console.log(`🌾 ${player.username}(${userId}) joined farm ${this.farmState.ownerId} — isOwner=${this._ownerSessionId === client.sessionId}`);
   }
 
@@ -112,18 +129,15 @@ export class FarmRoom extends Room {
     }
     const player = this.farmState.players.get(client.sessionId);
     const userId = this._playerUserIds.get(client.sessionId) ?? '';
-    // Fire-and-forget: do NOT await here — returning a Promise activates Colyseus reconnection
-    if (player && userId) {
-      InventoryManager.saveToDb(userId, player).catch(err =>
-        console.error('[FarmRoom] inventory save failed:', err)
-      );
-    }
+    // Session store (sync) + Mongo (async). Do NOT await — Colyseus reconnection.
+    if (player && userId) InventoryManager.persistOnLeave(userId, player);
     this._playerUserIds.delete(client.sessionId);
     this.farmState.players.delete(client.sessionId);
     console.log(`🌾 ${client.sessionId} left farm`);
   }
 
   async onDispose() {
+    FarmRoomRegistry.unregister(this.farmState.ownerId, this.roomId);
     await FarmManager.save(this.farmState.ownerId, this.farmState)
       .catch(err => console.error("🌾 final save failed:", err));
     console.log(`🌾 FarmRoom disposed — owner: ${this.farmState.ownerId}`);
@@ -165,6 +179,7 @@ export class FarmRoom extends Room {
         tile.tilled = true;
         console.log(`🌾 till OK — existing tile tilled at ${key}`);
       }
+      XpManager.addSkillXp(player, "farming", XP_AWARDS.till, this);
     });
 
     this.onMessage("water", (client, { x, y }: { x: number; y: number }) => {
@@ -176,6 +191,7 @@ export class FarmRoom extends Room {
       if (!tile || !tile.tilled || !tile.cropId || tile.growthStage >= 5 || tile.wateredStagesLeft >= 3) return;
       tile.wateredStagesLeft = 3;
       tile.watered = true;
+      XpManager.addSkillXp(player, "farming", XP_AWARDS.water, this);
     });
 
     this.onMessage("plant", (client, { x, y, cropId }: { x: number; y: number; cropId: string }) => {
@@ -192,6 +208,7 @@ export class FarmRoom extends Room {
       tile.cropId      = cropId;
       tile.growthStage = 0;
       tile.plantedAt   = Date.now();
+      XpManager.addSkillXp(player, "farming", XP_AWARDS.plant, this);
     });
 
     this.onMessage("harvest", (client, { x, y }: { x: number; y: number }) => {
@@ -202,13 +219,18 @@ export class FarmRoom extends Room {
       if (!tile || tile.growthStage !== 5) return;
       const def = (CROP_BY_ID as Record<string, { yieldMin: number; yieldMax: number }>)[tile.cropId];
       if (!def) return;
-      const qty = def.yieldMin + Math.floor(Math.random() * (def.yieldMax - def.yieldMin + 1));
+      // Best scythe in inventory boosts harvest yield (tier 2+)
+      const scytheId = bestToolId(Array.from(player.inventory.keys()), 'scythe');
+      const qty = rollYield(def.yieldMin, def.yieldMax, scytheId);
       InventoryManager.addItem(player, tile.cropId, qty);
       tile.cropId            = "";
       tile.growthStage       = 0;
       tile.plantedAt         = 0;
       tile.watered           = false;
       tile.wateredStagesLeft = 0;
+      // Slight bonus for higher yields
+      const harvestXp = XP_AWARDS.harvest + Math.max(0, qty - 1) * 2;
+      XpManager.addSkillXp(player, "farming", harvestXp, this);
     });
 
     this.onMessage("buy", (client, { itemId, qty }: { itemId: string; qty: number }) => {

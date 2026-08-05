@@ -1,6 +1,7 @@
 import { Schema, type } from "@colyseus/schema";
 
-export type EnemyState = 'idle' | 'patrol' | 'chase' | 'dead';
+/** windup = attack telegraph, attack = brief lunge after hit resolves */
+export type EnemyState = 'idle' | 'patrol' | 'chase' | 'windup' | 'attack' | 'dead';
 
 export class EnemySchema extends Schema {
   @type("string")  id:              string = "";

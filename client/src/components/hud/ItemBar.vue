@@ -1,34 +1,28 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted } from 'vue';
-import { getStateCallbacks } from '@colyseus/sdk';
-import { EventBus }   from '../../game/EventBus.js';
-import { ITEM_BY_ID } from '@shared/constants/items.js';
+import { playerState, SELLABLE_TYPES } from '../../stores/playerState.js';
+import { iconStyle, tooltipLines, tierBadge } from '../../utils/itemIcon.js';
 
 const props = defineProps({ mobile: { type: Boolean, default: false } });
-
-// On mobile we only show the first 5 slots — keeps it compact on the right side
 const MOBILE_SLOTS = 5;
 
-const slots      = ref(Array(10).fill(null));
-const activeSlot = ref(0);
 const panelOpen  = ref(false);
-// 'drop' | 'sell' → shows qty picker sub-panel; null → shows main action buttons
-const panelMode  = ref(null);
+const panelMode  = ref(null); // 'drop' | 'sell' | null
 const qtyInput   = ref(1);
 
-let _room = null;
+const slots       = playerState.hotbarSlots;
+const activeSlot  = computed({
+  get: () => playerState.activeSlot,
+  set: (v) => { playerState.activeSlot = v; },
+});
+const activeItem  = computed(() => slots.value[activeSlot.value] ?? null);
+const displaySlots = computed(() =>
+  props.mobile ? slots.value.slice(0, MOBILE_SLOTS) : slots.value,
+);
 
-// Types that can be sold (no tools / weapons)
-const SELLABLE_TYPES = new Set(['crop', 'resource', 'animal_product', 'misc', 'seed', 'consumable']);
 function isSellable(def) {
   return def && SELLABLE_TYPES.has(def.type) && (def.value ?? 0) > 0;
 }
-
-const SHEETS = {
-  items: { url: '/assets/assets/ui/items.png',        cols: 10, fw: 16, fh: 16, scale: 2 },
-  seeds: { url: '/assets/assets/farming/seeds.png',   cols:  7, fw: 16, fh: 16, scale: 2 },
-  tools: { url: '/assets/assets/farming/tools.png',   cols:  5, fw: 32, fh: 32, scale: 1 },
-};
 
 const TYPE_COLORS = {
   crop: 'text-green-400', seed: 'text-lime-400', resource: 'text-amber-400',
@@ -36,84 +30,46 @@ const TYPE_COLORS = {
   misc: 'text-gray-400',  consumable: 'text-green-300',
 };
 
-function iconStyle(def) {
-  if (!def) return {};
-  const s = SHEETS[def.spriteKey];
-  if (!s) return {};
-  const col = def.spriteFrame % s.cols;
-  const row = Math.floor(def.spriteFrame / s.cols);
-  return {
-    backgroundImage:    `url(${s.url})`,
-    backgroundRepeat:   'no-repeat',
-    backgroundSize:     `${s.fw * s.cols * s.scale}px auto`,
-    backgroundPosition: `-${col * s.fw * s.scale}px -${row * s.fh * s.scale}px`,
-    imageRendering:     'pixelated',
-    width:              `${s.fw * s.scale}px`,
-    height:             `${s.fh * s.scale}px`,
-  };
-}
-
-function tooltipLines(def) {
-  if (!def) return [];
-  const lines = [];
-  if (def.healHp)     lines.push(`❤️ +${def.healHp} HP`);
-  if (def.healEnergy) lines.push(`⚡ +${def.healEnergy} Energy`);
-  if (def.desc)       lines.push(def.desc);
-  return lines;
-}
-
-const activeItem    = computed(() => slots.value[activeSlot.value]);
-// On mobile show only the first MOBILE_SLOTS items so the column fits the screen
-const displaySlots  = computed(() => props.mobile ? slots.value.slice(0, MOBILE_SLOTS) : slots.value);
-
-function rebuildSlots(inventory) {
-  const next = Array(10).fill(null);
-  let i = 0;
-  for (const [itemId, entry] of inventory) {
-    if (i >= 10) break;
-    const def = ITEM_BY_ID[itemId];
-    next[i++] = { itemId, quantity: entry.quantity, def };
-  }
-  slots.value = next;
-  // Let LocalPlayer know which weapons are in the hotbar so it can auto-attack
-  EventBus.emit('hotbar-slots-update', next);
-}
-
-function emitActiveTool() {
-  const slot = slots.value[activeSlot.value];
-  EventBus.emit('active-item-changed', slot ? slot.itemId : null);
-}
-
 function selectSlot(i, event) {
   event?.stopPropagation();
   if (activeSlot.value === i && panelOpen.value) {
     panelOpen.value = false;
     panelMode.value = null;
   } else {
-    activeSlot.value = i;
+    playerState.selectSlot(i);
     panelMode.value  = null;
     panelOpen.value  = !!slots.value[i];
-    emitActiveTool();
   }
 }
 
 function useActive() {
   const slot = activeItem.value;
-  if (!slot?.def?.usable || !_room) return;
-  _room.send('use-item', { itemId: slot.itemId });
+  if (!slot?.def?.usable) return;
+  playerState.send('use-item', { itemId: slot.itemId });
   panelOpen.value = false;
   panelMode.value = null;
 }
 
-// Open qty-picker — skip straight to action when stack size is 1
 function openDrop() {
-  if (activeItem.value?.quantity === 1) { _room?.send('drop', { itemId: activeItem.value.itemId, qty: 1 }); panelOpen.value = false; return; }
-  qtyInput.value = 1; panelMode.value = 'drop';
+  if (activeItem.value?.quantity === 1) {
+    playerState.send('drop', { itemId: activeItem.value.itemId, qty: 1 });
+    panelOpen.value = false;
+    return;
+  }
+  qtyInput.value = 1;
+  panelMode.value = 'drop';
 }
+
 function openSell() {
-  if (activeItem.value?.quantity === 1) { _room?.send('sell', { itemId: activeItem.value.itemId, qty: 1 }); panelOpen.value = false; return; }
-  qtyInput.value = 1; panelMode.value = 'sell';
+  if (activeItem.value?.quantity === 1) {
+    playerState.send('sell', { itemId: activeItem.value.itemId, qty: 1 });
+    panelOpen.value = false;
+    return;
+  }
+  qtyInput.value = 1;
+  panelMode.value = 'sell';
 }
+
 function cancelQty() { panelMode.value = null; }
 
 function clampQty() {
@@ -123,11 +79,11 @@ function clampQty() {
 
 function confirmQty() {
   const slot = activeItem.value;
-  if (!slot || !_room) return;
+  if (!slot) return;
   clampQty();
   const qty = qtyInput.value;
-  if (panelMode.value === 'drop') _room.send('drop', { itemId: slot.itemId, qty });
-  if (panelMode.value === 'sell') _room.send('sell', { itemId: slot.itemId, qty });
+  if (panelMode.value === 'drop') playerState.send('drop', { itemId: slot.itemId, qty });
+  if (panelMode.value === 'sell') playerState.send('sell', { itemId: slot.itemId, qty });
   panelMode.value = null;
   panelOpen.value = false;
 }
@@ -140,44 +96,11 @@ function onKey(e) {
   if (n >= 0 && n <= 9) selectSlot(n);
 }
 
-const _wiredKeys = new Set();
-
-function onRoomReady({ room, sessionId }) {
-  _room = room;
-  const $ = getStateCallbacks(room);
-  const myPlayer = room.state.players.get(sessionId);
-  if (!myPlayer) return;
-
-  rebuildSlots(myPlayer.inventory);
-  emitActiveTool();
-
-  const wireKey = `${room.roomId ?? room.id}:${sessionId}`;
-  if (_wiredKeys.has(wireKey)) return;
-  _wiredKeys.add(wireKey);
-
-  let initialSyncDone = false;
-  $(myPlayer.inventory).onAdd((item) => {
-    $(item).listen('quantity', () => { rebuildSlots(myPlayer.inventory); emitActiveTool(); });
-    rebuildSlots(myPlayer.inventory);
-    if (initialSyncDone) emitActiveTool();
-  });
-  initialSyncDone = true;
-  $(myPlayer.inventory).onRemove(() => { rebuildSlots(myPlayer.inventory); emitActiveTool(); });
-  room.onStateChange(() => {
-    const p = room.state.players?.get(sessionId);
-    if (p) rebuildSlots(p.inventory);
-  });
-}
-
 onMounted(() => {
-  if (EventBus.lastRoomReady) onRoomReady(EventBus.lastRoomReady);
-  EventBus.on('room-ready', onRoomReady);
   window.addEventListener('keydown', onKey);
   window.addEventListener('click', closePanel);
 });
 onUnmounted(() => {
-  _wiredKeys.clear();
-  EventBus.removeListener('room-ready', onRoomReady);
   window.removeEventListener('keydown', onKey);
   window.removeEventListener('click', closePanel);
 });
@@ -185,12 +108,8 @@ onUnmounted(() => {
 
 <template>
   <div
-    :class="mobile
-      ? 'pointer-events-auto absolute right-1 top-1/2 -translate-y-1/2 flex flex-col gap-1'
-      : 'pointer-events-auto absolute right-1 top-1/2 -translate-y-1/2 flex flex-col gap-1'"
+    class="pointer-events-auto absolute right-1 top-1/2 -translate-y-1/2 flex flex-col gap-1"
   >
-
-    <!-- Action panel — appears to the LEFT of the active slot -->
     <Transition name="panel">
       <div
         v-if="panelOpen && activeItem"
@@ -199,7 +118,6 @@ onUnmounted(() => {
                select-none pointer-events-auto"
         @click.stop
       >
-        <!-- Item header -->
         <div class="flex items-center gap-2 mb-2">
           <div :style="iconStyle(activeItem.def)" />
           <span class="text-white text-xs font-bold leading-tight">
@@ -207,7 +125,6 @@ onUnmounted(() => {
           </span>
         </div>
 
-        <!-- Type badge -->
         <div v-if="activeItem.def?.type" class="mb-2">
           <span
             class="text-[9px] font-semibold uppercase"
@@ -218,7 +135,6 @@ onUnmounted(() => {
           </span>
         </div>
 
-        <!-- Description / effects -->
         <div v-if="tooltipLines(activeItem.def).length" class="mb-2 flex flex-col gap-0.5">
           <span
             v-for="(line, i) in tooltipLines(activeItem.def)"
@@ -228,8 +144,6 @@ onUnmounted(() => {
         </div>
 
         <div class="pt-2 border-t border-gray-700">
-
-          <!-- ── MAIN ACTIONS (default) ─────────────────────────────── -->
           <template v-if="!panelMode">
             <div class="flex flex-col gap-1">
               <button
@@ -257,9 +171,7 @@ onUnmounted(() => {
             </div>
           </template>
 
-          <!-- ── QTY PICKER (drop / sell) ───────────────────────────── -->
           <template v-else>
-            <!-- Mode label + gold preview -->
             <div class="mb-2">
               <span class="text-[9px] text-gray-300 font-semibold">
                 {{ panelMode === 'sell' ? '💰 Sell how many?' : '🗑 Drop how many?' }}
@@ -270,7 +182,6 @@ onUnmounted(() => {
               >= {{ qtyInput * activeItem.def.value }} G</span>
             </div>
 
-            <!-- Stepper row -->
             <div class="flex items-center gap-1 mb-2">
               <button
                 class="w-6 h-6 rounded bg-gray-700 hover:bg-gray-600 text-white text-xs
@@ -294,7 +205,6 @@ onUnmounted(() => {
               >+</button>
             </div>
 
-            <!-- Quick presets -->
             <div class="flex gap-1 mb-2">
               <button
                 class="flex-1 text-[9px] py-0.5 rounded bg-gray-700 hover:bg-gray-600
@@ -314,7 +224,6 @@ onUnmounted(() => {
               >All</button>
             </div>
 
-            <!-- Cancel / Confirm -->
             <div class="flex gap-1">
               <button
                 class="flex-1 text-[9px] py-1 rounded bg-gray-700 hover:bg-gray-600
@@ -330,15 +239,12 @@ onUnmounted(() => {
               >{{ panelMode === 'sell' ? 'Sell' : 'Drop' }}</button>
             </div>
           </template>
-
         </div>
 
-        <!-- Qty -->
         <p class="text-gray-600 text-[9px] mt-1.5 text-right">×{{ activeItem.quantity }}</p>
       </div>
     </Transition>
 
-    <!-- Hotbar slots -->
     <div
       v-for="(slot, i) in displaySlots"
       :key="i"
@@ -352,10 +258,16 @@ onUnmounted(() => {
     >
       <span class="absolute top-0.5 left-1 text-gray-500 text-[9px] select-none">{{ i === 9 ? 0 : i + 1 }}</span>
 
-      <div v-if="slot && slot.def" :style="iconStyle(slot.def)" />
-      <span v-else-if="slot" class="text-[8px] text-gray-400 text-center leading-tight px-0.5">
-        {{ slot.itemId.slice(0, 4) }}
-      </span>
+      <div
+        v-if="slot"
+        :style="iconStyle(slot.def || { name: slot.itemId, type: 'misc' })"
+      />
+
+      <span
+        v-if="slot && tierBadge(slot.def)"
+        class="absolute top-0.5 right-0.5 text-[8px] font-bold text-amber-300
+               bg-gray-950/80 px-0.5 rounded-sm leading-tight select-none"
+      >{{ tierBadge(slot.def) }}</span>
 
       <span
         v-if="slot && slot.quantity > 1"
@@ -370,4 +282,3 @@ onUnmounted(() => {
 .panel-enter-active, .panel-leave-active { transition: opacity 0.12s, transform 0.12s; }
 .panel-enter-from, .panel-leave-to       { opacity: 0; transform: translateX(6px); }
 </style>
-

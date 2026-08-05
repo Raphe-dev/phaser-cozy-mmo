@@ -16,7 +16,17 @@ const AN = ITEM_TYPES.ANIMAL;
 
 // stackable shorthand helpers
 const stk  = (id, name, type, frame, value, extra = {}) => ({ id, name, type, spriteKey: 'items', spriteFrame: frame, stackable: true,  maxStack: 99, value, ...extra });
-const tool = (id, name, frame, price, desc = '') => ({ id, name, type: T, spriteKey: 'tools', spriteFrame: frame, stackable: false, maxStack: 1, value: price, desc });
+/**
+ * Tool def with progression tier.
+ * family: hoe | watering_can | scythe | axe | pickaxe
+ * tier: 1 basic · 2 iron · 3 steel
+ */
+/** farm_tools.png: 5 cols × 3 rows (basic / iron / steel), 32×32. */
+const tool = (id, name, frame, price, family, tier = 1, desc = '') => ({
+  id, name, type: T, spriteKey: 'farm_tools', spriteFrame: frame,
+  stackable: false, maxStack: 1, value: price,
+  toolFamily: family, tier, desc,
+});
 const seed = (id, name, frame, value)       => ({ id, name, type: S,  spriteKey: 'seeds', spriteFrame: frame, stackable: true,  maxStack: 99, value });
 const weap = (id, name, frame, value, desc = '') => ({ id, name, type: W,  spriteKey: 'items', spriteFrame: frame, stackable: false, maxStack: 1,  value, desc });
 // consumable helper — usable items that restore hp/energy when eaten
@@ -119,14 +129,25 @@ export const ITEM_CATALOGUE = [
   seed('radish_seed',     'Radish Seed',     7,  4),
   seed('lettuce_seed',    'Lettuce Seed',    8,  4),
   seed('wheat_seed',      'Wheat Seed',      9,  5),
-  // ── Tools ───────────────────────────────────────────────────────────────
-  tool('hoe',          'Hoe',           0,  50, 'Tills soil for planting crops'),
-  tool('watering_can', 'Watering Can',  1,  60, 'Waters tilled crop tiles'),
-  tool('scythe',       'Scythe',        2,  80, 'Harvests crops quickly'),
-  tool('axe',          'Axe',           3, 100, 'Chops trees • Required in Forest'),
-  tool('pickaxe',      'Pickaxe',       4, 120, 'Mines rocks & ores • Required in Mines'),
+  // ── Tools (farm_tools.png: col=family, row=tier) ────────────────────────
+  // Frames: basic 0–4, iron 5–9, steel 10–14  (cols: hoe water scythe axe pick)
+  tool('hoe',               'Hoe',                0,   50, 'hoe',          1, 'Tills soil for planting crops'),
+  tool('iron_hoe',          'Iron Hoe',           5,  180, 'hoe',          2, 'Faster tilling · Iron tier'),
+  tool('steel_hoe',         'Steel Hoe',         10,  480, 'hoe',          3, 'Fastest tilling · Steel tier'),
+  tool('watering_can',      'Watering Can',       1,   60, 'watering_can', 1, 'Waters tilled crop tiles'),
+  tool('iron_watering_can', 'Iron Watering Can',  6,  200, 'watering_can', 2, 'Faster watering · Iron tier'),
+  tool('steel_watering_can','Steel Watering Can',11,  520, 'watering_can', 3, 'Fastest watering · Steel tier'),
+  tool('scythe',            'Scythe',             2,   80, 'scythe',       1, 'Harvests crops quickly'),
+  tool('iron_scythe',       'Iron Scythe',        7,  260, 'scythe',       2, 'Faster harvest · chance of bonus crops'),
+  tool('steel_scythe',      'Steel Scythe',      12,  680, 'scythe',       3, 'Fastest harvest · better crop yields'),
+  tool('axe',               'Axe',                3,  100, 'axe',          1, 'Chops trees · Required in Forest'),
+  tool('iron_axe',          'Iron Axe',           8,  320, 'axe',          2, '2 hits/swing · chance of bonus wood'),
+  tool('steel_axe',         'Steel Axe',         13,  850, 'axe',          3, '3 hits/swing · better wood yields'),
+  tool('pickaxe',           'Pickaxe',            4,  120, 'pickaxe',      1, 'Mines rocks & ores · Required in Mines'),
+  tool('iron_pickaxe',      'Iron Pickaxe',       9,  360, 'pickaxe',      2, '2 hits/swing · chance of bonus ore'),
+  tool('steel_pickaxe',     'Steel Pickaxe',     14,  920, 'pickaxe',      3, '3 hits/swing · better ore yields'),
   // ── Weapons ─────────────────────────────────────────────────────────────
-  weap('sword_basic', 'Basic Sword',   77,  80, 'Attack range 24 · Dmg 4–8'),
+  weap('sword_basic', 'Basic Sword',   77,  80, 'Attack range 32 · Dmg 4–8'),
   weap('axe_basic',   'Basic Axe',     78, 100, 'Attack range 20 · Dmg 6–10'),
   weap('dagger',      'Dagger',        79,  60, 'Attack range 18 · Dmg 2–5 · Fast'),
   // ── Enemy drops ─────────────────────────────────────────────────────────
@@ -138,3 +159,54 @@ export const ITEM_CATALOGUE = [
 ];
 
 export const ITEM_BY_ID = Object.fromEntries(ITEM_CATALOGUE.map(i => [i.id, i]));
+
+/** @param {string|null|undefined} itemId */
+export function toolFamilyOf(itemId) {
+  return ITEM_BY_ID[itemId]?.toolFamily ?? null;
+}
+
+/** @param {string|null|undefined} itemId */
+export function toolTierOf(itemId) {
+  return ITEM_BY_ID[itemId]?.tier ?? 0;
+}
+
+/**
+ * True if itemId is a tool of the given family (any tier).
+ * @param {string|null|undefined} itemId
+ * @param {string} family
+ */
+export function isToolFamily(itemId, family) {
+  return !!family && toolFamilyOf(itemId) === family;
+}
+
+/**
+ * Highest-tier tool of `family` among owned item ids.
+ * @param {Iterable<string>} itemIds
+ * @param {string} family
+ * @returns {string|null}
+ */
+export function bestToolId(itemIds, family) {
+  if (!family) return null;
+  let best = null;
+  let bestTier = -1;
+  for (const id of itemIds) {
+    const def = ITEM_BY_ID[id];
+    if (!def || def.toolFamily !== family) continue;
+    const tier = Number(def.tier) || 0;
+    if (tier > bestTier) {
+      bestTier = tier;
+      best = id;
+    }
+  }
+  return best;
+}
+
+/**
+ * Whether any owned id matches the tool family (zone toolRequired).
+ * @param {Iterable<string>} itemIds
+ * @param {string|null|undefined} family
+ */
+export function hasToolFamily(itemIds, family) {
+  if (!family) return true;
+  return bestToolId(itemIds, family) != null;
+}

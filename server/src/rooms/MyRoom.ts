@@ -5,6 +5,7 @@ import { FloorItemSchema } from "../schemas/FloorItemSchema.js";
 import { TradeOfferSchema } from "../schemas/TradeOfferSchema.js";
 import { InventoryItemSchema } from "../schemas/InventoryItemSchema.js";
 import { InventoryManager } from "../managers/InventoryManager.js";
+import { DayNightManager } from "../managers/DayNightManager.js";
 import { ITEM_BY_ID } from "../../../shared/constants/items.js";
 
 const TOWN_BOUNDS = 511;
@@ -19,6 +20,7 @@ export class MyRoom extends Room {
 
   onCreate(_options: any) {
     this.setState(new MyRoomState());
+    DayNightManager.attachRoom(this);
 
     this.onMessage("move", (client, { x, y }: { x: number; y: number }) => {
       if (x < 0 || x > TOWN_BOUNDS || y < 0 || y > TOWN_BOUNDS) return;
@@ -170,6 +172,7 @@ export class MyRoom extends Room {
 
     this.hubState.players.set(client.sessionId, player);
     this.hubState.playerCount++;
+    DayNightManager.sendTo(client);
     console.log(`✅ ${player.username} joined town. Players: ${this.hubState.playerCount}`);
   }
 
@@ -179,12 +182,8 @@ export class MyRoom extends Room {
     const userId = this._playerUserIds.get(client.sessionId) ?? '';
     this.hubState.players.delete(client.sessionId);
     this._playerUserIds.delete(client.sessionId);
-    // Fire-and-forget: do NOT await here — returning a Promise activates Colyseus reconnection
-    if (player && userId) {
-      InventoryManager.saveToDb(userId, player).catch(err =>
-        console.error('[MyRoom] inventory save failed:', err)
-      );
-    }
+    // Session store (sync) + Mongo (async). Do NOT await — Colyseus reconnection.
+    if (player && userId) InventoryManager.persistOnLeave(userId, player);
     console.log(`👋 ${client.sessionId} left town. Players: ${this.hubState.playerCount}`);
   }
 

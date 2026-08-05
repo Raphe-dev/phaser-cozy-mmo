@@ -7,14 +7,18 @@ import PlayerHud        from './PlayerHud.vue';
 import InventoryModal   from '../modals/InventoryModal.vue';
 import ShopModal        from '../modals/ShopModal.vue';
 import MarketModal      from '../modals/MarketModal.vue';
+import CharacterSheetModal from '../modals/CharacterSheetModal.vue';
+import WeatherForecastModal from '../modals/WeatherForecastModal.vue';
 import PlayerContextMenu from '../modals/PlayerContextMenu.vue';
 import TradeModal       from '../modals/TradeModal.vue';
 import ChatPanel        from './ChatPanel.vue';
 import ActionButton     from './ActionButton.vue';
 import ToastNotification from './ToastNotification.vue';
 import SeedPickerModal  from '../modals/SeedPickerModal.vue';
+import FloatingTextLayer from './FloatingTextLayer.vue';
+import CastLabel        from './CastLabel.vue';
 
-const activeModal  = ref(null); // 'inventory' | 'shop' | 'trade' | null
+const activeModal  = ref(null); // 'inventory' | 'shop' | 'market' | 'character' | 'forecast' | null
 const windowWidth  = ref(window.innerWidth);
 const isMobile     = computed(() => 'ontouchstart' in window || windowWidth.value < 768);
 const tradeOpen    = ref(false);
@@ -24,15 +28,27 @@ const chatPanelRef = ref(null);
 const inventoryOpen = computed(() => activeModal.value === 'inventory');
 const shopOpen      = computed(() => activeModal.value === 'shop');
 const marketOpen    = computed(() => activeModal.value === 'market');
+const characterOpen = computed(() => activeModal.value === 'character');
+const forecastOpen  = computed(() => activeModal.value === 'forecast');
 
-function openModal(name)  { activeModal.value = name; }
+function openModal(name)  {
+  // Clicking weather/time again closes the forecast popup.
+  if (name === 'forecast' && activeModal.value === 'forecast') {
+    activeModal.value = null;
+    return;
+  }
+  activeModal.value = name;
+}
 function closeModal()     { activeModal.value = null; }
 function openTrade()      { tradeOpen.value = true; }
 function closeTrade()     { tradeOpen.value = false; }
+function toggleModal(name) {
+  activeModal.value = activeModal.value === name ? null : name;
+}
 
 function onResize() { windowWidth.value = window.innerWidth; }
 
-// Keyboard shortcuts (I=inventory, Escape=close)
+// Keyboard shortcuts (I=inventory, C=character, Escape=close)
 // Note: S/W/A/D are reserved for WASD movement — do not bind them here
 function onKey(e) {
   if (['INPUT', 'TEXTAREA'].includes(e.target.tagName)) return;
@@ -43,8 +59,9 @@ function onKey(e) {
     chatPanelRef.value?.focusInput();
     return;
   }
-  if (e.key === 'i' || e.key === 'I') { openModal(activeModal.value === 'inventory' ? null : 'inventory'); return; }
-  if (e.key === 'm' || e.key === 'M') { openModal(activeModal.value === 'market'    ? null : 'market');    return; }
+  if (e.key === 'i' || e.key === 'I') { toggleModal('inventory'); return; }
+  if (e.key === 'm' || e.key === 'M') { toggleModal('market');    return; }
+  if (e.key === 'c' || e.key === 'C') { toggleModal('character'); return; }
 }
 
 onMounted(()   => {
@@ -77,17 +94,25 @@ onUnmounted(() => {
 
 
     <!-- Modals (pointer-events handled inside each) -->
-    <InventoryModal   :open="inventoryOpen"  @close="closeModal" />
-    <ShopModal        :open="shopOpen"       @close="closeModal" />
-    <MarketModal      :open="marketOpen"     @close="closeModal" />
-    <TradeModal       :open="tradeOpen"      @close="closeTrade" @open-trade="openTrade" />
-    <PlayerContextMenu @open-trade="openTrade" />
+    <InventoryModal      :open="inventoryOpen"  @close="closeModal" />
+    <ShopModal           :open="shopOpen"       @close="closeModal" />
+    <MarketModal         :open="marketOpen"     @close="closeModal" />
+    <CharacterSheetModal :open="characterOpen"  @close="closeModal" />
+    <WeatherForecastModal :open="forecastOpen"  @close="closeModal" />
+    <TradeModal          :open="tradeOpen"      @close="closeTrade" @open-trade="openTrade" />
+    <PlayerContextMenu   @open-trade="openTrade" />
 
     <!-- Chat Panel (bottom-left, toggled via TopMenu) -->
     <ChatPanel ref="chatPanelRef" :visible="chatOpen" @close="chatOpen = false" />
 
     <!-- Global toast alerts -->
     <ToastNotification />
+
+    <!-- Crisp DOM loot / damage popups (pixelArt canvas text is unreadable) -->
+    <FloatingTextLayer />
+
+    <!-- Crisp DOM cast label + bar ("Gathering…") -->
+    <CastLabel />
 
     <!-- Context action FAB (bottom-right) — always mounted, shown when context is available -->
     <ActionButton />

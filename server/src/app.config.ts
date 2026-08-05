@@ -14,6 +14,7 @@ import { MyRoom } from "./rooms/MyRoom.js";
 import { FarmRoom } from "./rooms/FarmRoom.js";
 import { ZoneRoom } from "./rooms/ZoneRoom.js";
 import { connectDB } from "./db.js";
+import { FarmRoomRegistry } from "./managers/FarmRoomRegistry.js";
 
 // Connect to MongoDB
 connectDB();
@@ -50,6 +51,25 @@ const server = defineServer({
     express: (app) => {
         app.get("/hi", (req, res) => {
             res.send("It's time to kick ass and chew bubblegum!");
+        });
+
+        /**
+         * Lookup live farm roomId by ownerId (username/userId).
+         * Used so visitors join the same instance as the owner without
+         * relying on Colyseus joinOrCreate filters.
+         */
+        app.get("/api/farm-room", (req, res) => {
+            const ownerId = String(req.query.ownerId ?? "").trim();
+            if (!ownerId) {
+                res.status(400).json({ error: "ownerId required" });
+                return;
+            }
+            const roomId = FarmRoomRegistry.getRoomId(ownerId);
+            if (!roomId) {
+                res.status(404).json({ error: "no live farm", ownerId });
+                return;
+            }
+            res.json({ ownerId, roomId });
         });
 
         /**
