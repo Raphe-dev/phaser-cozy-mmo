@@ -38,7 +38,7 @@ watch(() => skills.value.overall.level, () => {});
   >
     <div
       class="w-full max-w-sm rounded-lg border border-gray-600 bg-gray-900/95 shadow-xl
-             text-white select-none overflow-hidden"
+             text-white select-none overflow-hidden max-h-[min(90dvh,36rem)] overflow-y-auto"
       role="dialog"
       aria-label="Character sheet"
     >

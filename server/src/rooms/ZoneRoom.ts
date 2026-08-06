@@ -13,13 +13,21 @@ import { DayNightManager } from "../managers/DayNightManager.js";
 import { ZONE_CONFIGS } from "../../../shared/constants/zones.js";
 import { WEAPON_STATS } from "../../../shared/constants/combat.js";
 import { ENEMY_DEFS } from "../../../shared/constants/enemies.js";
-import { ITEM_BY_ID, bestToolId, hasToolFamily } from "../../../shared/constants/items.js";
+import { ITEM_BY_ID, bestToolId, hasToolFamily, toolTierOf } from "../../../shared/constants/items.js";
 import {
   XP_AWARDS,
   skillForResource,
   xpForResourceDeplete,
 } from "../../../shared/constants/skills.js";
 import { gatherHitPower, rollYield } from "../../../shared/constants/actions.js";
+import {
+  LOOT,
+  chipChanceForTier,
+  scatterStackSizes,
+  canLootPrivate,
+  canMagnet,
+  scatterOffset,
+} from "../../../shared/constants/loot.js";
 import type { SkillId } from "../schemas/SkillsSchema.js";
 import type { RoomType, IZoneConfig } from "../types/rooms.js";
 import type { IWeaponStats } from "../types/combat.js";
@@ -27,7 +35,18 @@ import type { IItemDef } from "../types/items.js";
 
 const ZONE_BOUNDS   = 511;
 const REACH_GATHER  = 56;   // px — must match or exceed server tile-center math
-const REACH_PICKUP  = 48;
+const REACH_PICKUP   = LOOT.pickupRadiusPx;
+const REACH_ATTRACT  = LOOT.magnetAttractRadiusPx;
+const REACH_COLLECT  = LOOT.magnetCollectRadiusPx;
+
+/** Resolve stable id for loot ownership checks. */
+function playerLootId(
+  sessionId: string,
+  userIds: Map<string, string>,
+  player: PlayerSchema,
+): string {
+  return userIds.get(sessionId) || player.username || sessionId || '';
+}
 
 function dist(ax: number, ay: number, bx: number, by: number): number {
   return Math.sqrt((ax - bx) ** 2 + (ay - by) ** 2);
@@ -75,6 +94,9 @@ export class ZoneRoom extends Room {
       });
     }, 3000);
 
+    // Magnet auto-loot tick
+    this.clock.setInterval(() => this.runMagnetTick(), 150);
+
     this.registerHandlers();
     DayNightManager.attachRoom(this);
     console.log(`🗺️  ZoneRoom created — zone: ${this.zoneType}`);
@@ -120,7 +142,11 @@ export class ZoneRoom extends Room {
     this.onMessage("move", (client, { x, y }: { x: number; y: number }) => {
       if (x < 0 || x > ZONE_BOUNDS || y < 0 || y > ZONE_BOUNDS) return;
       const player = this.zoneState.players.get(client.sessionId);
-      if (player) { player.x = x; player.y = y; }
+      if (player) {
+        player.x = x;
+        player.y = y;
+        this.tryMagnetForPlayer(client.sessionId, player);
+      }
     });
 
     // ── Gather (multi-hit resource node) ──────────────────────────────────
@@ -162,40 +188,73 @@ export class ZoneRoom extends Room {
       const skill = skillForResource(spawn) as SkillId;
       XpManager.addSkillXp(player, skill, XP_AWARDS.gatherHit, this);
 
-      if (res.hp <= 0) {
-        // Award yield (tier bonus) and mark depleted
+      const ownerId = playerLootId(client.sessionId, this._playerUserIds, player);
+      const tier = toolTierOf(usedToolId);
+
+      if (res.hp > 0) {
+        // Model B chip: pure bonus while node still alive
+        if ((res.chipDrops ?? 0) < LOOT.chipMaxPerNode
+            && Math.random() < chipChanceForTier(tier)) {
+          this.spawnLootDrop({
+            itemId: res.type,
+            quantity: 1,
+            x: rx,
+            y: ry,
+            ownerId,
+            privateMs: LOOT.privateMs,
+            isChip: true,
+            scatter: true,
+            origin: 'gather',
+          });
+          res.chipDrops = (res.chipDrops ?? 0) + 1;
+        }
+      } else {
+        // Deplete → ground loot (no direct bag insert)
         const qty = rollYield(spawn.yieldMin, spawn.yieldMax, usedToolId);
-        InventoryManager.addItem(player, res.type, qty);
-        client.send('gather-yield', { itemId: res.type, qty, x: rx, y: ry });
+        for (const stackQty of scatterStackSizes(qty)) {
+          this.spawnLootDrop({
+            itemId: res.type,
+            quantity: stackQty,
+            x: rx,
+            y: ry,
+            ownerId,
+            privateMs: LOOT.privateMs,
+            isChip: false,
+            scatter: true,
+            origin: 'gather',
+          });
+        }
+        client.send('gather-yield', { itemId: res.type, qty, x: rx, y: ry, ground: true });
         XpManager.addSkillXp(player, skill, xpForResourceDeplete(spawn), this);
         ZoneManager.scheduleRespawn(this, res, config);
       }
     });
 
-    // ── Drop floor item ────────────────────────────────────────────────────
+    // ── Drop floor item (public — trade-friendly) ─────────────────────────
     this.onMessage("drop", (client, { itemId, qty }: { itemId: string; qty: number }) => {
       const player = this.zoneState.players.get(client.sessionId);
       if (!player) return;
       const slot = player.inventory.get(itemId);
       if (!slot || slot.quantity < qty || qty < 1) return;
       InventoryManager.removeItem(player, itemId, qty);
-      const fi       = new FloorItemSchema();
-      fi.id          = crypto.randomUUID();
-      fi.itemId      = itemId;
-      fi.quantity    = qty;
-      fi.x           = player.x;
-      fi.y           = player.y;
-      this.zoneState.floorItems.set(fi.id, fi);
+      this.spawnLootDrop({
+        itemId,
+        quantity: qty,
+        x: player.x,
+        y: player.y,
+        ownerId: '',
+        privateMs: 0,
+        isChip: false,
+        scatter: false,
+        origin: 'player',
+      });
     });
 
     // ── Pickup floor item ──────────────────────────────────────────────────
     this.onMessage("pickup", (client, { floorItemId }: { floorItemId: string }) => {
       const player = this.zoneState.players.get(client.sessionId);
-      const fi     = this.zoneState.floorItems.get(floorItemId);
-      if (!player || !fi) return;
-      if (dist(player.x, player.y, fi.x, fi.y) > REACH_PICKUP) return;
-      InventoryManager.addItem(player, fi.itemId, fi.quantity);
-      this.zoneState.floorItems.delete(floorItemId);
+      if (!player) return;
+      this.tryPickup(client.sessionId, player, floorItemId, REACH_PICKUP);
     });
 
     // ── Sell items for gold ────────────────────────────────────────────────
@@ -342,6 +401,127 @@ export class ZoneRoom extends Room {
       player.lastMessage = text;
       player.lastMessageAt = Date.now() & 0xffffffff;
       this.broadcast('chat', { sessionId: client.sessionId, username: player.username, text, at: Date.now() });
+    });
+  }
+
+  // ── Loot helpers ────────────────────────────────────────────────────────
+
+  private spawnLootDrop(opts: {
+    itemId: string;
+    quantity: number;
+    x: number;
+    y: number;
+    ownerId: string;
+    privateMs: number;
+    isChip: boolean;
+    scatter: boolean;
+    /** Delay magnet vacuum so drops aren't instantly sucked (default gather delay). */
+    magnetDelayMs?: number;
+    /** 'gather' | 'combat' | 'player' — client outline style */
+    origin?: string;
+  }): FloorItemSchema {
+    const now = Date.now();
+    const fi = new FloorItemSchema();
+    fi.id           = crypto.randomUUID();
+    fi.itemId       = opts.itemId;
+    fi.quantity     = Math.max(1, opts.quantity);
+    if (opts.scatter) {
+      const { dx, dy } = scatterOffset();
+      fi.x = opts.x + dx;
+      fi.y = opts.y + dy;
+    } else {
+      fi.x = opts.x;
+      fi.y = opts.y;
+    }
+    fi.ownerId      = opts.ownerId || '';
+    fi.privateUntil = opts.privateMs > 0 ? now + opts.privateMs : 0;
+    const magDelay = opts.magnetDelayMs !== undefined
+      ? opts.magnetDelayMs
+      : (opts.scatter ? LOOT.magnetDelayMs : 0);
+    fi.magnetAfter  = magDelay > 0 ? now + magDelay : 0;
+    fi.isChip       = !!opts.isChip;
+    fi.origin       = opts.origin || (opts.scatter ? 'gather' : 'player');
+    // Clamp to zone
+    fi.x = Math.max(8, Math.min(ZONE_BOUNDS - 8, fi.x));
+    fi.y = Math.max(8, Math.min(ZONE_BOUNDS - 8, fi.y));
+    this.zoneState.floorItems.set(fi.id, fi);
+    return fi;
+  }
+
+  private tryPickup(
+    sessionId: string,
+    player: PlayerSchema,
+    floorItemId: string,
+    maxDist: number,
+  ): boolean {
+    const fi = this.zoneState.floorItems.get(floorItemId);
+    if (!fi) return false;
+    if (dist(player.x, player.y, fi.x, fi.y) > maxDist) return false;
+
+    const userId = playerLootId(sessionId, this._playerUserIds, player);
+    if (!canLootPrivate(fi, userId)) {
+      // Also allow match on sessionId if loot was stamped with it (legacy)
+      if (!canLootPrivate(fi, sessionId) && !canLootPrivate(fi, player.username || '')) {
+        this.clients.getById(sessionId)?.send('loot-denied', {
+          reason: 'private',
+          msLeft: Math.max(0, (fi.privateUntil || 0) - Date.now()),
+        });
+        return false;
+      }
+    }
+
+    InventoryManager.addItem(player, fi.itemId, fi.quantity);
+    this.zoneState.floorItems.delete(floorItemId);
+    this.clients.getById(sessionId)?.send('loot-pickup', {
+      itemId: fi.itemId,
+      qty: fi.quantity,
+      x: fi.x,
+      y: fi.y,
+    });
+    return true;
+  }
+
+  private tryMagnetForPlayer(sessionId: string, player: PlayerSchema): void {
+    const now = Date.now();
+    // Collect ids first — mutating map while iterating is unsafe
+    const ids: string[] = [];
+    this.zoneState.floorItems.forEach((_fi, id) => ids.push(id));
+    for (const id of ids) {
+      const fi = this.zoneState.floorItems.get(id);
+      if (!fi) continue;
+      if (!canMagnet(fi, now)) continue; // grace period after spawn
+
+      // Privacy first (don't pull other people's private loot toward you)
+      const userId = playerLootId(sessionId, this._playerUserIds, player);
+      if (!canLootPrivate(fi, userId, now)
+          && !canLootPrivate(fi, sessionId, now)
+          && !canLootPrivate(fi, player.username || '', now)) {
+        continue;
+      }
+
+      let d = dist(player.x, player.y, fi.x, fi.y);
+      if (d > REACH_ATTRACT) continue;
+
+      // Move the *server* item toward the player so collect can succeed.
+      // (Client-only lerp left items stranded: bag check used unmoved coords.)
+      if (d > 0.5) {
+        const step = Math.min(d, LOOT.magnetServerStepPx ?? 28);
+        const ratio = step / d;
+        fi.x = Math.max(8, Math.min(ZONE_BOUNDS - 8, fi.x + (player.x - fi.x) * ratio));
+        fi.y = Math.max(8, Math.min(ZONE_BOUNDS - 8, fi.y + (player.y - fi.y) * ratio));
+        d = dist(player.x, player.y, fi.x, fi.y);
+      }
+
+      // Generous collect radius — avoid stuck items at the feet
+      if (d <= REACH_COLLECT) {
+        this.tryPickup(sessionId, player, id, REACH_COLLECT + 8);
+      }
+    }
+  }
+
+  private runMagnetTick(): void {
+    this.zoneState.players.forEach((player, sessionId) => {
+      this.tryMagnetForPlayer(sessionId, player);
     });
   }
 }

@@ -46,6 +46,8 @@ export const XP_AWARDS = {
   water:   1,
   plant:   2,
   harvest: 12,       // base; can scale with crop later
+  petAnimal:  1,
+  feedAnimal: 3,
   gatherHit: 1,      // per successful swing
   gatherDepleteWood: 15,
   gatherDepleteMine: 15,

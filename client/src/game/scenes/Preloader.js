@@ -60,6 +60,8 @@ export class Preloader extends Phaser.Scene {
     this.load.spritesheet('tools', 'farming/tools.png',   { frameWidth: 32, frameHeight: 32 });
     // Farm tool tiers: 5 cols × 3 rows (basic / iron / steel), 32×32
     this.load.spritesheet('farm_tools', 'farming/farm_tools.png', { frameWidth: 32, frameHeight: 32 });
+    // Combat weapons: 3 cols × 1 row (sword, battle axe, dagger), 32×32
+    this.load.spritesheet('weapons', 'farming/weapons.png', { frameWidth: 32, frameHeight: 32 });
 
     // Decorative props (farm dressing)
     // scarecrows.png 96×96 → 32×32 frames (3×3)
@@ -75,11 +77,24 @@ export class Preloader extends Phaser.Scene {
       frameWidth: 32, frameHeight: 32,
     });
 
-    // Sound effects (gracefully skipped if files are absent — add to assets/assets/sfx/)
+    // Sound effects — OGG + MP3 under assets/assets/sfx/
+    // Optional: load errors are ignored so a missing clip never blocks the game.
     this.load.setPath('assets/assets/sfx');
-    ['sfx_till', 'sfx_water', 'sfx_plant', 'sfx_harvest',
-     'sfx_swing', 'sfx_hit', 'sfx_die', 'sfx_pickup'].forEach(key => {
+    const sfxKeys = [
+      'sfx_till', 'sfx_water', 'sfx_plant', 'sfx_harvest',
+      'sfx_swing', 'sfx_hit', 'sfx_die', 'sfx_pickup',
+    ];
+    sfxKeys.forEach((key) => {
       this.load.audio(key, [`${key}.ogg`, `${key}.mp3`]);
+    });
+    // Soft-fail optional audio so SPA/HTML fallbacks or missing files don't throw.
+    this.load.on('loaderror', (file) => {
+      if (file?.type === 'audio' || sfxKeys.includes(file?.key)) {
+        // Remove the failed entry so Phaser does not keep retrying decode.
+        if (file?.key && this.cache?.audio?.exists(file.key)) {
+          this.cache.audio.remove(file.key);
+        }
+      }
     });
     this.load.setPath('assets/assets'); // restore default path
   }

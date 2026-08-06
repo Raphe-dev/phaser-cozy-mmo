@@ -10,16 +10,32 @@ export const GROWTH_STAGES = { SEED: 0, SPROUT: 1, MID1: 2, MID2: 3, MATURE: 4, 
 const T = 8_000;
 
 export const CROP_DEFS = [
-  { id: 'carrot',      seedId: 'carrot_seed',      spriteCol: 0,  growTimePerStageMs: T,       waterNeeded: true,  yieldMin: 1, yieldMax: 3 },
-  { id: 'tomato',      seedId: 'tomato_seed',      spriteCol: 1,  growTimePerStageMs: T,       waterNeeded: true,  yieldMin: 2, yieldMax: 4 },
-  { id: 'strawberry',  seedId: 'strawberry_seed',  spriteCol: 2,  growTimePerStageMs: T,       waterNeeded: true,  yieldMin: 2, yieldMax: 5 },
-  { id: 'pumpkin',     seedId: 'pumpkin_seed',     spriteCol: 3,  growTimePerStageMs: T,       waterNeeded: true,  yieldMin: 1, yieldMax: 2 },
-  { id: 'corn',        seedId: 'corn_seed',        spriteCol: 4,  growTimePerStageMs: T,       waterNeeded: true,  yieldMin: 1, yieldMax: 3 },
-  { id: 'potato',      seedId: 'potato_seed',      spriteCol: 5,  growTimePerStageMs: T,       waterNeeded: false, yieldMin: 2, yieldMax: 4 },
-  { id: 'watermelon',  seedId: 'watermelon_seed',  spriteCol: 6,  growTimePerStageMs: T,       waterNeeded: true,  yieldMin: 1, yieldMax: 2 },
-  { id: 'radish',      seedId: 'radish_seed',      spriteCol: 7,  growTimePerStageMs: T,       waterNeeded: true,  yieldMin: 1, yieldMax: 3 },
-  { id: 'lettuce',     seedId: 'lettuce_seed',     spriteCol: 8,  growTimePerStageMs: T,       waterNeeded: true,  yieldMin: 1, yieldMax: 2 },
-  { id: 'wheat',       seedId: 'wheat_seed',       spriteCol: 9,  growTimePerStageMs: T,       waterNeeded: false, yieldMin: 2, yieldMax: 5 },
+  { id: 'carrot',      displayName: 'Carrot',      seedId: 'carrot_seed',      spriteCol: 0,  growTimePerStageMs: T,       waterNeeded: true,  yieldMin: 1, yieldMax: 3 },
+  { id: 'tomato',      displayName: 'Tomato',      seedId: 'tomato_seed',      spriteCol: 1,  growTimePerStageMs: T,       waterNeeded: true,  yieldMin: 2, yieldMax: 4 },
+  { id: 'strawberry',  displayName: 'Strawberry',  seedId: 'strawberry_seed',  spriteCol: 2,  growTimePerStageMs: T,       waterNeeded: true,  yieldMin: 2, yieldMax: 5 },
+  { id: 'pumpkin',     displayName: 'Pumpkin',     seedId: 'pumpkin_seed',     spriteCol: 3,  growTimePerStageMs: T,       waterNeeded: true,  yieldMin: 1, yieldMax: 2 },
+  { id: 'corn',        displayName: 'Corn',        seedId: 'corn_seed',        spriteCol: 4,  growTimePerStageMs: T,       waterNeeded: true,  yieldMin: 1, yieldMax: 3 },
+  { id: 'potato',      displayName: 'Potato',      seedId: 'potato_seed',      spriteCol: 5,  growTimePerStageMs: T,       waterNeeded: false, yieldMin: 2, yieldMax: 4 },
+  { id: 'watermelon',  displayName: 'Watermelon',  seedId: 'watermelon_seed',  spriteCol: 6,  growTimePerStageMs: T,       waterNeeded: true,  yieldMin: 1, yieldMax: 2 },
+  { id: 'radish',      displayName: 'Radish',      seedId: 'radish_seed',      spriteCol: 7,  growTimePerStageMs: T,       waterNeeded: true,  yieldMin: 1, yieldMax: 3 },
+  { id: 'lettuce',     displayName: 'Lettuce',     seedId: 'lettuce_seed',     spriteCol: 8,  growTimePerStageMs: T,       waterNeeded: true,  yieldMin: 1, yieldMax: 2 },
+  { id: 'wheat',       displayName: 'Wheat',       seedId: 'wheat_seed',       spriteCol: 9,  growTimePerStageMs: T,       waterNeeded: false, yieldMin: 2, yieldMax: 5 },
 ];
 
 export const CROP_BY_ID = Object.fromEntries(CROP_DEFS.map(c => [c.id, c]));
+
+export const GROWTH_STAGE_LABELS = {
+  0: 'Seed',
+  1: 'Sprout',
+  2: 'Growing',
+  3: 'Growing',
+  4: 'Mature',
+  5: 'Ready',
+};
+
+/**
+ * @param {number} stage 0–5
+ */
+export function cropStageLabel(stage) {
+  return GROWTH_STAGE_LABELS[stage] ?? 'Unknown';
+}

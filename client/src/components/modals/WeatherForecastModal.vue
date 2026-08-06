@@ -86,7 +86,8 @@ const dayLengthHint = `1 game day = ${DAY_MS / 3_600_000} real hour`;
 <template>
   <div
     v-if="open"
-    class="pointer-events-auto fixed inset-0 z-40 flex items-start justify-end bg-black/40 p-3 pt-14 sm:pt-14"
+    class="pointer-events-auto fixed inset-0 z-40 flex items-start justify-end bg-black/40 p-3"
+    :style="{ paddingTop: 'calc(var(--hud-top-h, 3.5rem) + 0.5rem)' }"
     @click.self="emit('close')"
   >
     <div

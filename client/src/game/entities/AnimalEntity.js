@@ -1,6 +1,7 @@
 import * as Phaser from 'phaser';
 import { ANIMAL_DEFS } from '@shared/constants/animals.js';
 import { ANIMAL_SCALE } from '../visualConfig.js';
+import { EventBus } from '../EventBus.js';
 
 // First frame of each walk direction — used to hold idle pose
 const DIR_IDLE_FRAME = { walkDown: 0, walkUp: 4, walkLeft: 8, walkRight: 12 };
@@ -15,8 +16,9 @@ export class AnimalEntity {
     this._schema      = schema;
     this._lastAnim    = null;
     this._currentType = schema.type;
-    this._isSleeping  = false;
-    this._lastDir     = 'walkDown'; // track last direction for idle frame
+    this._isSleeping  = !!schema.isSleeping;
+    this._lastDir     = 'walkDown';
+    this.id           = schema.id;
 
     this._targetX = schema.x;
     this._targetY = schema.y;
@@ -24,10 +26,30 @@ export class AnimalEntity {
     this.sprite = scene.add.sprite(schema.x, schema.y, def.spriteKey)
       .setOrigin(0.5, 1.0)
       .setScale(ANIMAL_SCALE)
-      .setDepth(schema.y);
+      .setDepth(schema.y)
+      .setInteractive({ useHandCursor: true });
+
+    // Click → open animal panel (Vue). Flag scene so tile-click handler ignores this press.
+    this.sprite.on('pointerdown', () => {
+      scene._skipNextTileClick = true;
+      EventBus.emit('animal-clicked', {
+        animalId:  schema.id,
+        type:      this._schema?.type ?? schema.type,
+        name:      this._schema?.name ?? schema.name ?? def.displayName,
+        happiness: this._schema?.happiness ?? schema.happiness ?? 50,
+        hunger:    this._schema?.hunger ?? schema.hunger ?? 50,
+        fed:       this._schema?.fed ?? schema.fed ?? false,
+        productReady: this._schema?.productReady ?? schema.productReady ?? false,
+        nextProduceAt: this._schema?.nextProduceAt ?? schema.nextProduceAt ?? 0,
+        age:       this._schema?.age ?? schema.age ?? 0,
+        isSleeping: this._isSleeping,
+        x: this.sprite.x,
+        y: this.sprite.y,
+      });
+    });
 
     this._registerAnims(scene, def);
-    this._holdIdle(); // start in idle pose, not mid-walk
+    this._holdIdle();
   }
 
   _registerAnims(scene, def) {
@@ -48,7 +70,6 @@ export class AnimalEntity {
     register('walkLeft',  def.anims.walkLeft.frames,  def.anims.walkLeft.fr);
     register('walkRight', def.anims.walkRight.frames, def.anims.walkRight.fr);
 
-    // Sleep — use a fixed average frameRate (avoids per-frame duration issues in Phaser 4)
     if (!scene.anims.exists(prefix + 'sleep')) {
       scene.anims.create({
         key: prefix + 'sleep',
@@ -62,18 +83,16 @@ export class AnimalEntity {
   _playAnim(key) {
     const full = this._def.spriteKey + '_' + key;
     if (this._lastAnim === full) return;
-    // Guard: sprite must exist and anim key must be registered
     if (!this.sprite?.anims || !this._scene.anims.exists(full)) return;
     this.sprite.play(full);
     this._lastAnim = full;
   }
 
-  /** Stop walk animation and hold the first frame of the current direction. */
   _holdIdle() {
     if (!this.sprite?.anims) return;
     this.sprite.anims.stop();
     this.sprite.setFrame(DIR_IDLE_FRAME[this._lastDir] ?? 0);
-    this._lastAnim = null; // allow _playAnim to restart when moving again
+    this._lastAnim = null;
   }
 
   /**
@@ -82,8 +101,7 @@ export class AnimalEntity {
    */
   syncTo(schema) {
     if (!this.sprite) return;
-
-    // Store target position — update() lerps toward it each frame
+    this._schema     = schema;
     this._targetX    = schema.x;
     this._targetY    = schema.y;
     this._isSleeping = schema.isSleeping;
@@ -91,20 +109,14 @@ export class AnimalEntity {
     if (schema.isSleeping) {
       this._playAnim('sleep');
     }
-    // Direction is handled in update() from the real movement delta
   }
 
-  /**
-   * Called every frame from FarmScene.update().
-   * Lerps the sprite toward the last known server position at the same
-   * speed the server moves the animal (20 px/s), so movement looks smooth.
-   */
   update(delta) {
     if (!this.sprite) return;
 
-    if (this._isSleeping) return; // sleeping anim plays itself
+    if (this._isSleeping) return;
 
-    const speed = 20; // px/s — matches AnimalManager ROAM_SPEED
+    const speed = 20;
     const dx    = this._targetX - this.sprite.x;
     const dy    = this._targetY - this.sprite.y;
     const dist  = Math.sqrt(dx * dx + dy * dy);
@@ -116,7 +128,6 @@ export class AnimalEntity {
       this.sprite.y += dy * ratio;
       this.sprite.setDepth(this.sprite.y);
 
-      // Determine direction and play matching walk anim
       let dir;
       if (Math.abs(dx) > Math.abs(dy)) {
         dir = dx > 0 ? 'walkRight' : 'walkLeft';
@@ -125,11 +136,49 @@ export class AnimalEntity {
       }
       this._lastDir = dir;
       this._playAnim(dir);
-    } else {
-      // Reached target — freeze on idle frame so legs don't keep cycling
-      if (this._lastAnim !== null) {
-        this._holdIdle();
-      }
+    } else if (this._lastAnim !== null) {
+      this._holdIdle();
+    }
+  }
+
+  /** Burst of hearts above the animal (pet feedback). */
+  playHeartBurst() {
+    if (!this.sprite || !this._scene) return;
+    const scene = this._scene;
+    const x = this.sprite.x;
+    const y = this.sprite.y - 14;
+
+    // Prefer heart texture if loaded; otherwise simple pink circles
+    const hasHeart = scene.textures.exists('heart');
+    if (hasHeart) {
+      const emitter = scene.add.particles(x, y, 'heart', {
+        speed: { min: 20, max: 60 },
+        lifespan: 700,
+        scale: { start: 0.6, end: 0 },
+        alpha: { start: 1, end: 0 },
+        quantity: 4,
+        emitting: false,
+        gravityY: -40,
+      });
+      emitter.setDepth(y + 50);
+      emitter.explode(5);
+      scene.time.delayedCall(900, () => emitter.destroy());
+      return;
+    }
+
+    // Fallback: tweened emoji-like dots
+    for (let i = 0; i < 5; i++) {
+      const g = scene.add.circle(x + (Math.random() - 0.5) * 8, y, 3, 0xff6b9d, 0.95)
+        .setDepth(999);
+      scene.tweens.add({
+        targets: g,
+        y: y - 18 - Math.random() * 12,
+        x: g.x + (Math.random() - 0.5) * 16,
+        alpha: 0,
+        scale: 0.2,
+        duration: 600 + Math.random() * 200,
+        onComplete: () => g.destroy(),
+      });
     }
   }
 

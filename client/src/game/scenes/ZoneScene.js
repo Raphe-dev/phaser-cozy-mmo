@@ -13,12 +13,14 @@ import { ITEM_BY_ID, isToolFamily, hasToolFamily, bestToolId } from '@shared/con
 import { ZONE_CONFIGS }    from '@shared/constants/zones.js';
 import { skillForResource } from '@shared/constants/skills.js';
 import { playLevelUpFx }   from '../LevelUpFx.js';
+import { LOOT }            from '@shared/constants/loot.js';
+import { playLootPop, playLootTick } from '../SoundHelper.js';
 
 const TILE_SIZE   = 16;
 const MAP_TILES   = 32;
 const WORLD_PX    = MAP_TILES * TILE_SIZE;
 const REACH_GATHER = 56;  // client-side proximity threshold (matches server)
-const REACH_PICKUP = 48;
+const REACH_PICKUP = LOOT.pickupRadiusPx;
 
 function dist(ax, ay, bx, by) { return Math.sqrt((ax - bx) ** 2 + (ay - by) ** 2); }
 
@@ -41,6 +43,13 @@ export class ZoneScene extends Phaser.Scene {
   init(data) { this._zoneType = data?.type || 'forest'; }
 
   async create() {
+    // ZoneScene is reused for forest/beach/mines. Tear down anything left from
+    // a prior life before rebinding (shutdown can race with async create).
+    this._teardownListeners();
+    this._stopAutoGather();
+    this._channel?.destroy();
+    this._channel = null;
+
     this._active        = true;
     this._room          = null;
     this._player        = null;
@@ -51,10 +60,12 @@ export class ZoneScene extends Phaser.Scene {
     /** @type {Map<string, { id: string, x: number, y: number, r: number }>} */
     this._solids        = new Map(); // trunk / stump / rock footprints
     this._hintLabel     = null;  // currently shown hint text
-    // Increment join counter so any previously-pending joinRoom promise
-    // can detect it is stale and skip _bindState.
+    // Increment join + bind counters so stale async joins / old Colyseus
+    // handlers never bind or mutate the next zone after a room switch.
     this._joinId        = (this._joinId || 0) + 1;
+    this._bindGen       = (this._bindGen || 0) + 1;
     const myJoinId      = this._joinId;
+    const myBindGen     = this._bindGen;
     this._actionContextTick = 0;
     this._activeTool    = null;
     /** Resource id we keep swinging at until depleted / cancelled / out of range. */
@@ -80,7 +91,7 @@ export class ZoneScene extends Phaser.Scene {
     this._onChatFocus  = (focused) => { this.input.keyboard.enabled = !focused; };
     this._onActiveItem = (itemId) => { this._activeTool = itemId; };
     this._onMobileAction = (ctx) => {
-      if (!this._active || !this._room) return;
+      if (!this._active || !this._room || !ctx) return;
       switch (ctx.type) {
         case 'pickup':
           this._room.send('pickup', { floorItemId: ctx.floorItemId });
@@ -96,22 +107,29 @@ export class ZoneScene extends Phaser.Scene {
       if (!this._active || !this._player) return;
       playLevelUpFx(this, this._player.x, this._player.y, payload);
     };
+    // Stop mid-cast immediately when map change starts (before leave/shutdown).
+    this._onTransitionStart = () => {
+      this._stopAutoGather();
+      this._channel?.cancel('transition');
+    };
 
-    EventBus.on('attack',             this._onAttack,       this);
-    EventBus.on('floor-item-clicked', this._onFloorClick,   this);
-    EventBus.on('chat-input-focused', this._onChatFocus,    this);
-    EventBus.on('skill-level-up',     this._onLevelUp,      this);
-    EventBus.on('mobile-action',      this._onMobileAction, this);
-    EventBus.on('active-item-changed',this._onActiveItem,   this);
+    EventBus.on('attack',               this._onAttack,           this);
+    EventBus.on('floor-item-clicked',   this._onFloorClick,       this);
+    EventBus.on('chat-input-focused',   this._onChatFocus,        this);
+    EventBus.on('skill-level-up',       this._onLevelUp,          this);
+    EventBus.on('mobile-action',        this._onMobileAction,     this);
+    EventBus.on('active-item-changed',  this._onActiveItem,       this);
+    EventBus.on('room-transition-start',this._onTransitionStart,  this);
 
     // Capture zone type for leave — _zoneType can change only via full scene start.
     const zoneType = this._zoneType;
     registerScene(this, () => colyseusService.leaveRoom(`zone_${zoneType}`));
 
     try {
-      this._room = await colyseusService.joinRoom(`zone_${this._zoneType}`, { type: this._zoneType });
-      // Stale-join guard: a transition abandoned this join — bail silently.
-      if (myJoinId !== this._joinId || !this._active) return;
+      const room = await colyseusService.joinRoom(`zone_${this._zoneType}`, { type: this._zoneType });
+      // Stale-join guard: do NOT assign this._room if a newer create/transition won.
+      if (myJoinId !== this._joinId || myBindGen !== this._bindGen || !this._active) return;
+      this._room = room;
       this._dayNight?.bindRoom(this._room);
       bindZoneState(this, this._room);
       EventBus.emit('current-scene-ready', this);
@@ -121,6 +139,24 @@ export class ZoneScene extends Phaser.Scene {
         console.error('[ZoneScene] join error:', err);
       }
     }
+  }
+
+  /** Remove EventBus listeners (safe to call twice / before first wire). */
+  _teardownListeners() {
+    if (this._onAttack) {
+      EventBus.removeListener('attack',                this._onAttack,           this);
+      EventBus.removeListener('floor-item-clicked',    this._onFloorClick,       this);
+      EventBus.removeListener('chat-input-focused',    this._onChatFocus,        this);
+      EventBus.removeListener('skill-level-up',        this._onLevelUp,          this);
+      EventBus.removeListener('mobile-action',         this._onMobileAction,     this);
+      EventBus.removeListener('active-item-changed',   this._onActiveItem,       this);
+      EventBus.removeListener('room-transition-start', this._onTransitionStart,  this);
+    }
+  }
+
+  /** True when this scene instance is still the live gameplay room. */
+  _isLive() {
+    return !!(this._active && this._room && this._player);
   }
 
   _buildTilemap() {
@@ -209,6 +245,10 @@ export class ZoneScene extends Phaser.Scene {
 
     this._channel?.update(delta, { x: this._player.x, y: this._player.y });
 
+    // Magnet visual pull toward local player
+    const pos = { x: this._player.x, y: this._player.y };
+    this._floorItems.forEach((item) => item.update?.(delta, pos));
+
     this._updateInteraction();
 
     // E-key handling for gather/pickup (blocked while channeling)
@@ -223,6 +263,14 @@ export class ZoneScene extends Phaser.Scene {
     }
   }
 
+  _playLootSpawnSfx(fi) {
+    playLootPop(this, { chip: !!fi?.isChip });
+  }
+
+  _playLootMagnetSfx() {
+    playLootTick(this);
+  }
+
   _updateInteraction() {
     if (!this._player) return;
     const px = this._player.x, py = this._player.y;
@@ -235,9 +283,10 @@ export class ZoneScene extends Phaser.Scene {
       if (d < nearResDist) { nearResDist = d; nearResId = id; }
     });
 
-    // Find nearest floor item
+    // Nearest *lootable* floor item (respect private window client-side for FAB/E)
     let nearFloorId = null, nearFloorDist = REACH_PICKUP;
     this._floorItems.forEach((item, id) => {
+      if (item.canLocalLoot && !item.canLocalLoot()) return;
       const d = dist(px, py, item.worldX, item.worldY);
       if (d < nearFloorDist) { nearFloorDist = d; nearFloorId = id; }
     });
@@ -306,6 +355,14 @@ export class ZoneScene extends Phaser.Scene {
     }
   }
 
+  /** Ensure we have a live ActionChannel after room switches. */
+  _ensureChannel() {
+    if (this._channel && this._channel.alive !== false) return this._channel;
+    this._channel?.destroy();
+    this._channel = new ActionChannel(this);
+    return this._channel;
+  }
+
   /**
    * Timed gather channel. Keeps swinging the same node until depleted,
    * cancelled (move/damage), out of range, or missing tool/energy.
@@ -313,7 +370,19 @@ export class ZoneScene extends Phaser.Scene {
    * @param {{ continue?: boolean }} [opts]
    */
   _beginGather(resourceId, opts = {}) {
-    if (!this._room || !this._player || this._channel?.busy || !resourceId) return;
+    if (!this._isLive() || !resourceId) return;
+
+    const channel = this._ensureChannel();
+
+    // If already casting, re-queue continue instead of killing the loop
+    if (channel.busy) {
+      if (opts.continue || this._autoGatherId === resourceId) {
+        this._autoGatherId = resourceId;
+        this._queueGatherContinue(resourceId);
+      }
+      return;
+    }
+
     if (!this._checkToolForResource(resourceId)) {
       this._stopAutoGather();
       return;
@@ -325,7 +394,7 @@ export class ZoneScene extends Phaser.Scene {
       return;
     }
 
-    // Must still be in reach (auto-continue re-checks)
+    // Same reach as FAB / server — do not inflate (felt too far)
     const d = dist(this._player.x, this._player.y, node.worldX, node.worldY);
     if (d > REACH_GATHER) {
       this._stopAutoGather();
@@ -337,57 +406,80 @@ export class ZoneScene extends Phaser.Scene {
     const required = resCfg?.toolRequired;
     const toolId   = this._toolForGather(required);
     const skill    = skillForResource(resCfg);
+    const bindGen  = this._bindGen;
+    const room     = this._room;
 
     this._autoGatherId = resourceId;
 
-    const started = this._channel.start({
+    const started = channel.start({
       type:   'gather',
       level:  this._skillLevel(skill),
       toolId,
       origin: { x: this._player.x, y: this._player.y },
+      // Tree solid micro-slides only — not a bigger gather radius
+      moveCancelPx: 28,
       stillValid: () => {
-        if (!this._active || !this._room) return false;
+        if (!this._active || this._bindGen !== bindGen || this._room !== room) return false;
+        if (this._autoGatherId !== resourceId) return false;
         const n = this._resources.get(resourceId);
         if (!n || n.depleted) return false;
-        // Drop auto-channel if we walk away mid-cast (ActionChannel also cancels on move)
         const px = this._player?.x ?? 0;
         const py = this._player?.y ?? 0;
+        // Match original reach (+ tiny slack for sync), not +20
         return dist(px, py, n.worldX, n.worldY) <= REACH_GATHER + 4;
       },
       onCancel: () => {
-        // Move / damage / invalid — stop the loop
-        this._stopAutoGather();
+        // Only clear auto id if we cancelled this resource (and still same bind)
+        if (this._bindGen === bindGen && this._autoGatherId === resourceId) {
+          this._stopAutoGather();
+        }
       },
       onComplete: () => {
-        if (!this._active || !this._room) return;
-        this._room.send('gather', { resourceId });
-        // Queue next swing after a short beat so HP/depleted state can sync
+        if (!this._active || this._bindGen !== bindGen || this._room !== room) return;
+        if (this._autoGatherId !== resourceId) return;
+        try { room.send('gather', { resourceId }); } catch (_) { /* room closed */ }
+        // Always queue next swing while auto-gather is armed
         this._queueGatherContinue(resourceId);
       },
     });
 
     if (!started) {
-      // Channel busy or unknown type — don't spin
-      if (!opts.continue) this._stopAutoGather();
+      // Channel refused — keep trying if this is an auto loop (unless dead)
+      if (!this._isLive()) {
+        this._stopAutoGather();
+      } else if (opts.continue || this._autoGatherId === resourceId) {
+        this._queueGatherContinue(resourceId);
+      } else {
+        this._stopAutoGather();
+      }
     }
   }
 
   _queueGatherContinue(resourceId) {
     if (this._autoGatherId !== resourceId) return;
+    if (!this._active) {
+      this._stopAutoGather();
+      return;
+    }
     if (this._autoGatherTimer) {
       try { this._autoGatherTimer.remove?.(false); } catch (_) { /* noop */ }
     }
-    this._autoGatherTimer = this.time.delayedCall(90, () => {
+    const bindGen = this._bindGen;
+    // Gap so HP/depleted can sync; never drop the multi-hit loop while armed
+    this._autoGatherTimer = this.time.delayedCall(100, () => {
       this._autoGatherTimer = null;
-      if (!this._active || this._autoGatherId !== resourceId) return;
-      if (this._channel?.busy) return;
+      if (!this._active || this._bindGen !== bindGen || this._autoGatherId !== resourceId) return;
+
+      if (this._channel?.busy) {
+        this._queueGatherContinue(resourceId);
+        return;
+      }
 
       const n = this._resources.get(resourceId);
       if (!n || n.depleted) {
         this._stopAutoGather();
         return;
       }
-      // Energy may have run out — server will fail; client still attempts if we have tool
       this._beginGather(resourceId, { continue: true });
     });
   }
@@ -400,6 +492,12 @@ export class ZoneScene extends Phaser.Scene {
 
   _handleEKey() {
     if (!this._room || this._channel?.busy) return;
+    // Prefer gather while a multi-hit auto loop is active (chips on the ground
+    // must not hijack E into pickup mid-tree).
+    if (this._autoGatherId && this._resources.get(this._autoGatherId) && !this._resources.get(this._autoGatherId).depleted) {
+      // Already auto-gathering — ignore E (loop continues on its own)
+      return;
+    }
     if (this._nearResId) {
       // Fresh start on E (also restarts auto loop on a new node)
       this._stopAutoGather();
@@ -427,11 +525,16 @@ export class ZoneScene extends Phaser.Scene {
         }
       }
     }
-    // Priority 2 — Floor item (loot drop)
+    // Priority 2 — Resource node (keep Gather preferred while multi-hit auto is running
+    // so chip loot on the ground doesn't steal the FAB mid-chop)
+    if (!action && this._nearResId && (!this._nearFloorId || this._autoGatherId)) {
+      action = { type: 'gather', label: 'Gather', icon: '🪵', resourceId: this._nearResId };
+    }
+    // Priority 3 — Floor item (loot drop)
     if (!action && this._nearFloorId) {
       action = { type: 'pickup', label: 'Pick up', icon: '🎒', floorItemId: this._nearFloorId };
     }
-    // Priority 3 — Nearby resource node
+    // Priority 4 — Resource if no floor loot
     if (!action && this._nearResId) {
       action = { type: 'gather', label: 'Gather', icon: '🪵', resourceId: this._nearResId };
     }
@@ -441,22 +544,22 @@ export class ZoneScene extends Phaser.Scene {
 
   shutdown() {
     this._active = false;
+    // Invalidate all stillValid / delayed continues / old Colyseus handlers
+    this._bindGen = (this._bindGen || 0) + 1;
     this._stopAutoGather();
     unregisterScene(this);
     this._channel?.destroy();
     this._channel = null;
-    EventBus.removeListener('attack',              this._onAttack,       this);
-    EventBus.removeListener('floor-item-clicked',  this._onFloorClick,   this);
-    EventBus.removeListener('chat-input-focused',  this._onChatFocus,    this);
-    EventBus.removeListener('mobile-action',       this._onMobileAction, this);
-    EventBus.removeListener('active-item-changed', this._onActiveItem,   this);
-    EventBus.removeListener('skill-level-up',      this._onLevelUp,      this);
+    this._room = null;
+    this._teardownListeners();
     EventBus.emit('action-context', null);
-    this.input.keyboard.enabled = true;
+    EventBus.emit('cast-ui', { visible: false });
+    if (this.input?.keyboard) this.input.keyboard.enabled = true;
     this._dayNight?.destroy();
     this._dayNight = null;
     clearWindSway(this);
     this._player?.destroy();
+    this._player = null;
     this._remotePlayers.forEach(rp => rp.destroy());
     this._remotePlayers.clear();
     this._enemies.forEach(e => e.destroy());

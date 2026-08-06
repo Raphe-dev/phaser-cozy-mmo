@@ -9,6 +9,8 @@ import ShopModal        from '../modals/ShopModal.vue';
 import MarketModal      from '../modals/MarketModal.vue';
 import CharacterSheetModal from '../modals/CharacterSheetModal.vue';
 import WeatherForecastModal from '../modals/WeatherForecastModal.vue';
+import FarmOverviewModal from '../modals/FarmOverviewModal.vue';
+import AnimalInfoModal  from '../modals/AnimalInfoModal.vue';
 import PlayerContextMenu from '../modals/PlayerContextMenu.vue';
 import TradeModal       from '../modals/TradeModal.vue';
 import ChatPanel        from './ChatPanel.vue';
@@ -18,7 +20,7 @@ import SeedPickerModal  from '../modals/SeedPickerModal.vue';
 import FloatingTextLayer from './FloatingTextLayer.vue';
 import CastLabel        from './CastLabel.vue';
 
-const activeModal  = ref(null); // 'inventory' | 'shop' | 'market' | 'character' | 'forecast' | null
+const activeModal  = ref(null); // 'inventory' | 'shop' | 'market' | 'character' | 'forecast' | 'farm' | null
 const windowWidth  = ref(window.innerWidth);
 const isMobile     = computed(() => 'ontouchstart' in window || windowWidth.value < 768);
 const tradeOpen    = ref(false);
@@ -30,6 +32,7 @@ const shopOpen      = computed(() => activeModal.value === 'shop');
 const marketOpen    = computed(() => activeModal.value === 'market');
 const characterOpen = computed(() => activeModal.value === 'character');
 const forecastOpen  = computed(() => activeModal.value === 'forecast');
+const farmOpen      = computed(() => activeModal.value === 'farm');
 
 function openModal(name)  {
   // Clicking weather/time again closes the forecast popup.
@@ -62,6 +65,7 @@ function onKey(e) {
   if (e.key === 'i' || e.key === 'I') { toggleModal('inventory'); return; }
   if (e.key === 'm' || e.key === 'M') { toggleModal('market');    return; }
   if (e.key === 'c' || e.key === 'C') { toggleModal('character'); return; }
+  if (e.key === 'f' || e.key === 'F') { toggleModal('farm');      return; }
 }
 
 onMounted(()   => {
@@ -78,18 +82,24 @@ onUnmounted(() => {
   <!-- Root: pointer-events:none — only interactive children opt in -->
   <div class="fixed inset-0 pointer-events-none z-10 select-none">
 
-    <!-- Top navigation bar -->
+    <!-- Top navigation bar (sets --hud-top-h for safe layout) -->
     <TopMenu @open-modal="openModal" :compact="isMobile" @toggle-chat="chatOpen = !chatOpen" />
 
-    <!-- Player stats (top-left, below TopMenu) -->
-    <div class="absolute top-12 left-0">
-      <PlayerHud />
+    <!-- Player stats — sits just below top bar (includes notch safe-area) -->
+    <div
+      class="absolute left-0 z-[15]"
+      :style="{
+        top: 'var(--hud-top-h, 48px)',
+        paddingLeft: 'env(safe-area-inset-left, 0px)',
+      }"
+    >
+      <PlayerHud :compact="isMobile" />
     </div>
 
-    <!-- Hotbar: right column on desktop, bottom row on mobile -->
+    <!-- Hotbar: right column desktop · bottom dock mobile -->
     <ItemBar :mobile="isMobile" />
 
-    <!-- Mobile joystick (bottom-left) -->
+    <!-- Mobile joystick (bottom-left, above hotbar) -->
     <Joystick v-if="isMobile" />
 
 
@@ -99,6 +109,8 @@ onUnmounted(() => {
     <MarketModal         :open="marketOpen"     @close="closeModal" />
     <CharacterSheetModal :open="characterOpen"  @close="closeModal" />
     <WeatherForecastModal :open="forecastOpen"  @close="closeModal" />
+    <FarmOverviewModal   :open="farmOpen"       @close="closeModal" />
+    <AnimalInfoModal />
     <TradeModal          :open="tradeOpen"      @close="closeTrade" @open-trade="openTrade" />
     <PlayerContextMenu   @open-trade="openTrade" />
 

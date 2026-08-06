@@ -1,7 +1,7 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted } from 'vue';
 import { EventBus }       from '../../game/EventBus.js';
-import { ITEM_CATALOGUE } from '@shared/constants/items.js';
+import { ITEM_CATALOGUE, ITEM_BY_ID } from '@shared/constants/items.js';
 import { ANIMAL_DEFS, BABY_ANIMAL_IDS } from '@shared/constants/animals.js';
 import { iconStyle, tooltipLines, tierBadge } from '../../utils/itemIcon.js';
 
@@ -19,11 +19,20 @@ const TABS = [
   { key: 'seed',   label: '🌱 Seeds'   },
   { key: 'weapon', label: '⚔️  Weapons' },
   { key: 'animal', label: '🐾 Animals' },
+  { key: 'misc',   label: '📦 Supplies' },
 ];
 
-const shopItems = computed(() =>
-  ITEM_CATALOGUE
-    .filter(i => i.type === tab.value && i.value > 0)
+/** Supplies tab: hay + other misc feed / farm supplies. */
+const SUPPLY_IDS = new Set(['hay']);
+
+const shopItems = computed(() => {
+  let list;
+  if (tab.value === 'misc') {
+    list = ITEM_CATALOGUE.filter(i => SUPPLY_IDS.has(i.id) && i.value > 0);
+  } else {
+    list = ITEM_CATALOGUE.filter(i => i.type === tab.value && i.value > 0);
+  }
+  return list
     .filter(i => !search.value || i.name.toLowerCase().includes(search.value.toLowerCase()))
     .slice()
     .sort((a, b) => {
@@ -31,8 +40,8 @@ const shopItems = computed(() =>
       const fb = b.toolFamily || b.id;
       if (fa !== fb) return String(fa).localeCompare(String(fb));
       return (a.tier || 0) - (b.tier || 0);
-    })
-);
+    });
+});
 
 const animalItems = computed(() =>
   BABY_ANIMAL_IDS
@@ -69,7 +78,9 @@ onUnmounted(() => EventBus.removeListener('room-ready', onRoomReady));
       class="fixed inset-0 z-50 flex items-center justify-center bg-black/50"
       @click.self="emit('close')"
     >
-      <div class="bg-gray-900 border border-gray-600 rounded-lg p-4 w-80 shadow-2xl max-h-[80vh] flex flex-col">
+      <div class="bg-gray-900 border border-gray-600 rounded-lg p-3 sm:p-4
+                  w-[min(20rem,calc(100vw-1.5rem))] shadow-2xl
+                  max-h-[min(85dvh,36rem)] flex flex-col">
         <!-- Header -->
         <div class="flex items-center justify-between mb-3">
           <span class="text-white font-semibold text-sm">🛒 Shop</span>
@@ -148,9 +159,10 @@ onUnmounted(() => EventBus.removeListener('room-ready', onRoomReady));
             class="flex items-center gap-2 px-2 py-1.5 rounded bg-gray-800
                    border border-gray-700 hover:border-gray-500 transition-colors"
           >
-            <span class="text-2xl leading-none flex-shrink-0">
-              {{ animal.id === 'pig_baby' ? '🐷' : '🐥' }}
-            </span>
+            <div
+              :style="iconStyle(ITEM_BY_ID[animal.id] || { id: animal.id, type: 'animal', name: animal.displayName })"
+              class="flex-shrink-0"
+            />
             <div class="flex-1 min-w-0">
               <div class="text-white text-xs font-medium">{{ animal.displayName }}</div>
               <div class="text-gray-400 text-[9px]">Grows up in {{ animal.growDays }} days</div>

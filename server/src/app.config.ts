@@ -15,6 +15,7 @@ import { FarmRoom } from "./rooms/FarmRoom.js";
 import { ZoneRoom } from "./rooms/ZoneRoom.js";
 import { connectDB } from "./db.js";
 import { FarmRoomRegistry } from "./managers/FarmRoomRegistry.js";
+import { FarmManager } from "./managers/FarmManager.js";
 
 // Connect to MongoDB
 connectDB();
@@ -70,6 +71,25 @@ const server = defineServer({
                 return;
             }
             res.json({ ownerId, roomId });
+        });
+
+        /**
+         * Farm overview snapshot — crops + animals with care/growth state.
+         * Works from anywhere (town/zones); used by the Farm Status modal.
+         */
+        app.get("/api/farm-status", async (req, res) => {
+            const ownerId = String(req.query.ownerId ?? "").trim();
+            if (!ownerId) {
+                res.status(400).json({ error: "ownerId required" });
+                return;
+            }
+            try {
+                const snap = await FarmManager.getStatusSnapshot(ownerId);
+                res.json(snap);
+            } catch (err) {
+                console.error("farm-status error:", err);
+                res.status(500).json({ error: "failed to load farm status" });
+            }
         });
 
         /**

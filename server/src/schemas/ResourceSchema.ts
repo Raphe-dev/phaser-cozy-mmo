@@ -9,4 +9,6 @@ export class ResourceSchema extends Schema {
   @type("uint8")   maxHp:     number  = 1;   // total hits at full health
   @type("boolean") depleted:  boolean = false; // true while waiting to respawn
   @type("number")  respawnAt: number  = 0;
+  /** Bonus chip drops already rolled this life (Model B cap). */
+  @type("uint8")   chipDrops: number  = 0;
 }

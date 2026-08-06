@@ -55,8 +55,9 @@ onUnmounted(() => clearTimeout(_feedbackTimer));
       class="fixed inset-0 z-50 flex items-center justify-center bg-black/50"
       @click.self="emit('close')"
     >
-      <div class="bg-gray-900 border border-gray-600 rounded-lg p-4 w-80 shadow-2xl
-                  max-h-[80vh] flex flex-col gap-3 relative">
+      <div class="bg-gray-900 border border-gray-600 rounded-lg p-3 sm:p-4
+                  w-[min(20rem,calc(100vw-1.5rem))] shadow-2xl
+                  max-h-[min(85dvh,36rem)] flex flex-col gap-3 relative">
 
         <div class="flex items-center justify-between">
           <div>

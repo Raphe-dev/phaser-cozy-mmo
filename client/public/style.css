@@ -1,71 +1,98 @@
+/* ─── Base / Capacitor-safe layout ───────────────────────────────────────── */
+html {
+  /* Fill the screen including under status bar / notches when viewport-fit=cover */
+  height: 100%;
+  /* Prevent overscroll bounce fighting the game canvas on Android WebView */
+  overscroll-behavior: none;
+  -webkit-text-size-adjust: 100%;
+}
+
 body {
-    margin: 0;
-    padding: 0;
-    color: rgba(255, 255, 255, 0.87);
-    background-color: #000000; 
-    font-family: Arial, Helvetica, sans-serif;
+  margin: 0;
+  padding: 0;
+  color: rgba(255, 255, 255, 0.87);
+  background-color: #000000;
+  font-family: Arial, Helvetica, sans-serif;
+  height: 100%;
+  width: 100%;
+  overflow: hidden;
+  /* Avoid 300ms tap delay on older WebViews */
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  /* Keyboard / chrome — prefer dynamic viewport when available */
+  min-height: 100vh;
+  min-height: 100dvh;
 }
 
 #app {
-    width: 100%;
-    height: 100vh;
-    overflow: hidden;
-    position: relative;
+  width: 100%;
+  height: 100%;
+  height: 100dvh;
+  max-height: 100dvh;
+  overflow: hidden;
+  position: relative;
+  /* Safe areas for notch / status bar / gesture nav (Capacitor + modern browsers) */
+  --sat: env(safe-area-inset-top, 0px);
+  --sab: env(safe-area-inset-bottom, 0px);
+  --sal: env(safe-area-inset-left, 0px);
+  --sar: env(safe-area-inset-right, 0px);
+  /* HUD top band height (TopMenu sets this; fallbacks for desktop / mobile) */
+  --hud-top-h: calc(48px + var(--sat));
+  --hud-bottom-h: calc(12px + var(--sab));
 }
 
 .spritePosition {
-    margin: 10px 0 0 10px;
-    font-size: 0.8em;
+  margin: 10px 0 0 10px;
+  font-size: 0.8em;
 }
 
 .button {
-    width: 140px;
-    margin: 10px;
-    padding: 10px;
-    background-color: #000000;
-    color: rgba(255, 255, 255, 0.87);
-    border: 1px solid rgba(255, 255, 255, 0.87);
-    cursor: pointer;
-    transition: all 0.3s;
+  width: 140px;
+  margin: 10px;
+  padding: 10px;
+  background-color: #000000;
+  color: rgba(255, 255, 255, 0.87);
+  border: 1px solid rgba(255, 255, 255, 0.87);
+  cursor: pointer;
+  transition: all 0.3s;
+}
 
-    &:hover {
-        border: 1px solid #0ec3c9;
-        color: #0ec3c9;
-    }
+.button:hover {
+  border: 1px solid #0ec3c9;
+  color: #0ec3c9;
+}
 
-    &:active {
-        background-color: #0ec3c9;
-    }
+.button:active {
+  background-color: #0ec3c9;
+}
 
-    /* Disabled styles */
-    &:disabled {
-        cursor: not-allowed;
-        border: 1px solid rgba(255, 255, 255, 0.3);
-        color: rgba(255, 255, 255, 0.3);
-    }
+.button:disabled {
+  cursor: not-allowed;
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  color: rgba(255, 255, 255, 0.3);
 }
 
 /* ─── Colyseus player-count HUD ─────────────────────────────── */
 .player-count {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    margin: 10px;
-    font-size: 0.85em;
-    color: rgba(255, 255, 255, 0.87);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 10px;
+  font-size: 0.85em;
+  color: rgba(255, 255, 255, 0.87);
 }
 
 .player-count small {
-    color: rgba(255, 255, 255, 0.45);
-    font-size: 0.8em;
+  color: rgba(255, 255, 255, 0.45);
+  font-size: 0.8em;
 }
 
 .status-dot {
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    display: inline-block;
-    flex-shrink: 0;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+  flex-shrink: 0;
 }
 
 .status-dot.online  { background-color: #4caf50; box-shadow: 0 0 6px #4caf50; }
@@ -74,14 +101,15 @@ body {
 /* ─── Mobile Action FAB ─────────────────────────────────────── */
 .fab-button {
   position: fixed;
-  bottom: 96px;
-  right: 16px;
+  /* Sit above bottom hotbar + home indicator on phones */
+  bottom: calc(88px + env(safe-area-inset-bottom, 0px));
+  right: calc(12px + env(safe-area-inset-right, 0px));
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  width: 80px;
-  height: 80px;
+  width: 72px;
+  height: 72px;
   border-radius: 50%;
   background: rgba(20, 20, 20, 0.88);
   border: 2px solid rgba(255, 255, 255, 0.35);
@@ -91,11 +119,29 @@ body {
   transition: transform 0.1s, background 0.15s;
   image-rendering: pixelated;
   -webkit-tap-highlight-color: transparent;
+  /* Comfortable touch target without eating the whole corner */
+  touch-action: manipulation;
 }
+
 .fab-button:active { transform: scale(0.90); background: rgba(60, 60, 60, 0.96); }
-.fab-icon  { font-size: 28px; line-height: 1; }
-.fab-label { font-size: 9px; margin-top: 4px; letter-spacing: 0.5px; text-transform: uppercase; font-weight: 600; }
-.fab-hint  { font-size: 8px; margin-top: 2px; color: rgba(255, 255, 255, 0.45); letter-spacing: 0.4px; }
+.fab-icon  { font-size: 26px; line-height: 1; }
+.fab-label { font-size: 9px; margin-top: 3px; letter-spacing: 0.5px; text-transform: uppercase; font-weight: 600; }
+.fab-hint  { font-size: 8px; margin-top: 1px; color: rgba(255, 255, 255, 0.45); letter-spacing: 0.4px; }
+
+/* Hide "Space" hint on coarse pointers (phones) */
+@media (pointer: coarse) {
+  .fab-hint { display: none; }
+  .fab-button {
+    width: 76px;
+    height: 76px;
+  }
+}
 
 .fab-enter-active, .fab-leave-active { transition: opacity 0.15s, transform 0.15s; }
 .fab-enter-from,  .fab-leave-to      { opacity: 0; transform: scale(0.7); }
+
+/* Modal shells: never overflow small viewports */
+.modal-shell {
+  max-width: min(100vw - 1.5rem, 28rem);
+  max-height: min(85dvh, 100% - 2rem);
+}

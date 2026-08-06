@@ -10,6 +10,7 @@ import { FloorItem }         from '../entities/FloorItem.js';
 import { AnimalEntity }      from '../entities/AnimalEntity.js';
 import { CROP_BY_ID }        from '@shared/constants/crops.js';
 import { ITEM_BY_ID, isToolFamily } from '@shared/constants/items.js';
+import { ANIMAL_DEFS, ANIMAL_CARE } from '@shared/constants/animals.js';
 import { playSound }         from '../SoundHelper.js';
 import { DayNightSystem }    from '../DayNightSystem.js';
 import { registerWindSway, updateWindSway, clearWindSway } from '../WindSway.js';
@@ -20,6 +21,10 @@ const TILE_SIZE = 16;
 const MAP_TILES = 32;
 const WORLD_PX  = MAP_TILES * TILE_SIZE; // 512
 const REACH_PX  = 256; // must match server FarmRoom.ts REACH_PX
+/** Fullness = 100 − hunger. Below this → animal "requires food". */
+const ANIMAL_FULL_THRESHOLD = 80;
+/** Happiness below this → show Pet when feed isn't available. */
+const ANIMAL_LOVE_PET_BELOW = 90;
 
 // Soil overlay colours — slightly richer so tilled plots pop on grass
 const COLOR_TILLED  = 0x9a6230; // warm medium brown (turned earth)
@@ -56,6 +61,7 @@ export class FarmScene extends Phaser.Scene {
     this._floorItems    = new Map();
     this._animals       = new Map();
     this._nearFloorId   = null;
+    this._nearAnimalId  = null;
     this._activeTool    = null;
     this._channel       = new ActionChannel(this);
 
@@ -124,6 +130,12 @@ export class FarmScene extends Phaser.Scene {
           }
           break;
         }
+        case 'pet-animal':
+          if (ctx.animalId) this._room.send('pet-animal', { animalId: ctx.animalId });
+          break;
+        case 'feed-animal':
+          if (ctx.animalId) this._room.send('feed-animal', { animalId: ctx.animalId });
+          break;
         case 'attack': EventBus.emit('attack'); break;
       }
     };
@@ -378,6 +390,23 @@ export class FarmScene extends Phaser.Scene {
           this._animals.delete(k);
           trackedAnimals.delete(k);
         }
+      }
+    });
+
+    // Pet hearts + action feedback toasts
+    room.onMessage('animal-petted', ({ animalId }) => {
+      if (!this._active) return;
+      const entity = this._animals.get(animalId);
+      entity?.playHeartBurst();
+    });
+    room.onMessage('animal-action-fail', ({ reason }) => {
+      EventBus.emit('toast', { message: reason || 'Cannot do that', type: 'error' });
+    });
+    room.onMessage('animal-action-ok', ({ action }) => {
+      if (action === 'feed') {
+        EventBus.emit('toast', { message: 'Fed! 🌾', type: 'success' });
+      } else if (action === 'pet') {
+        EventBus.emit('toast', { message: '❤️', type: 'success' });
       }
     });
 
@@ -711,6 +740,24 @@ export class FarmScene extends Phaser.Scene {
   }
 
   _onTileClick(pointer) {
+    // Animal sprite clicks set this so we don't till/plant under the animal
+    if (this._skipNextTileClick) {
+      this._skipNextTileClick = false;
+      return;
+    }
+    // Backup: if click is very close to an animal sprite, open panel instead of farming
+    if (this._animals?.size && pointer?.worldX != null) {
+      for (const entity of this._animals.values()) {
+        const sp = entity?.sprite;
+        if (!sp) continue;
+        const dx = pointer.worldX - sp.x;
+        const dy = pointer.worldY - (sp.y - 8);
+        if (dx * dx + dy * dy < 14 * 14) {
+          sp.emit('pointerdown');
+          return;
+        }
+      }
+    }
     console.log(`[FarmScene] click worldX=${pointer.worldX?.toFixed(1)} worldY=${pointer.worldY?.toFixed(1)} room=${!!this._room} player=${!!this._player}`);
     if (!this._room || !this._player) return;
     const tx = Math.floor(pointer.worldX / TILE_SIZE);
@@ -741,16 +788,26 @@ export class FarmScene extends Phaser.Scene {
       this._room.send('pickup', { floorItemId: this._nearFloorId });
       return;
     }
+    // Care for nearest animal (same rules as FAB) before farming the tile underfoot
+    if (this._nearAnimalId) {
+      const schema = this._room.state?.animals?.get(this._nearAnimalId);
+      const care = schema ? this._resolveAnimalCareAction(schema) : null;
+      if (care) {
+        this._room.send(care.type, { animalId: care.animalId });
+        return;
+      }
+    }
     const tx = Math.floor(this._player.x / TILE_SIZE);
     const ty = Math.floor(this._player.y / TILE_SIZE);
     console.log(`[FarmScene] player pos x=${this._player.x.toFixed(1)} y=${this._player.y.toFixed(1)} → tile ${tx},${ty}`);
     this._sendTileAction(tx, ty);
   }
 
-  /** Tracks the nearest floor item — replaces _checkInteractionHint (hint UI removed). */
+  /** Tracks nearest floor item + animal for E / action FAB. */
   _updateNearby() {
     if (!this._player) return;
     const px = this._player.x, py = this._player.y;
+
     let nearFloorId = null, nearFloorDist = 48;
     this._floorItems.forEach((item, id) => {
       const dx = px - item.worldX, dy = py - item.worldY;
@@ -758,6 +815,76 @@ export class FarmScene extends Phaser.Scene {
       if (d < nearFloorDist) { nearFloorDist = d; nearFloorId = id; }
     });
     this._nearFloorId = nearFloorId;
+
+    const range = ANIMAL_CARE.interactRangePx ?? 48;
+    let nearAnimalId = null, nearAnimalDist = range;
+    this._animals.forEach((entity, id) => {
+      const sp = entity?.sprite;
+      if (!sp) return;
+      // Feet-ish point: sprite origin is bottom-center
+      const dx = px - sp.x;
+      const dy = py - sp.y;
+      const d  = Math.sqrt(dx * dx + dy * dy);
+      if (d < nearAnimalDist) { nearAnimalDist = d; nearAnimalId = id; }
+    });
+    // Prefer live schema id if entity.id differs
+    if (nearAnimalId && this._room?.state?.animals?.has(nearAnimalId)) {
+      this._nearAnimalId = nearAnimalId;
+    } else if (nearAnimalId) {
+      // Entity map key is schema id
+      this._nearAnimalId = nearAnimalId;
+    } else {
+      this._nearAnimalId = null;
+    }
+  }
+
+  _isFarmOwner() {
+    const ownerId = this._room?.state?.ownerId;
+    return !ownerId || ownerId === colyseusService.userId;
+  }
+
+  /** Player inventory has the feed item this animal eats (usually hay). */
+  _hasFeedForAnimal(schema) {
+    const def = ANIMAL_DEFS[schema?.type];
+    const feedId = def?.feedItemId || 'hay';
+    const inv = this._room?.state?.players?.get(this._room.sessionId)?.inventory;
+    if (!inv) return false;
+    const slot = inv.get?.(feedId) ?? inv[feedId];
+    return (slot?.quantity ?? 0) > 0;
+  }
+
+  /**
+   * Feed vs Pet for the action FAB / E key.
+   * - Feed: owner has food AND fullness < 80% (animal requires food)
+   * - Pet: fullness ≥ 80%  OR  (no usable food AND happiness < 90%)
+   */
+  _resolveAnimalCareAction(schema) {
+    if (!schema?.id) return null;
+    const hunger = Number(schema.hunger ?? 50);
+    const happiness = Number(schema.happiness ?? 50);
+    const fullness = 100 - hunger;
+    const needsFood = fullness < ANIMAL_FULL_THRESHOLD;
+    const hasFood = this._isFarmOwner() && this._hasFeedForAnimal(schema);
+
+    if (hasFood && needsFood) {
+      return {
+        type: 'feed-animal',
+        label: 'Feed',
+        icon: '🌾',
+        animalId: schema.id,
+      };
+    }
+
+    if (fullness >= ANIMAL_FULL_THRESHOLD || (!hasFood && happiness < ANIMAL_LOVE_PET_BELOW)) {
+      return {
+        type: 'pet-animal',
+        label: 'Pet',
+        icon: '🤝',
+        animalId: schema.id,
+      };
+    }
+
+    return null;
   }
 
   // Scene lifecycle
@@ -792,6 +919,22 @@ export class FarmScene extends Phaser.Scene {
       action = { type: 'place-animal', label: 'Place', icon: '🐷', animalType: 'pig_baby' };
     } else if (this._activeTool === 'chicken_baby') {
       action = { type: 'place-animal', label: 'Place', icon: '🐔', animalType: 'chicken_baby' };
+    } else if (this._nearAnimalId) {
+      // Nearby animal care (Feed / Pet) before farming the tile underfoot
+      const animal = state.animals?.get(this._nearAnimalId);
+      action = animal ? this._resolveAnimalCareAction(animal) : null;
+      // If no care needed, fall through to tile actions
+      if (!action) {
+        if (tile?.growthStage === 5) {
+          action = { type: 'harvest', label: 'Harvest', icon: '🌾' };
+        } else if (tile?.tilled && !tile?.cropId) {
+          action = { type: 'plant', label: 'Plant', icon: '🌱' };
+        } else if (tile?.tilled && tile?.cropId && tile.growthStage < 5 && tile.wateredStagesLeft < 3) {
+          action = { type: 'water', label: 'Water', icon: '💧' };
+        } else if (!tile?.tilled) {
+          action = { type: 'till', label: 'Till', icon: '⛏️' };
+        }
+      }
     } else if (tile?.growthStage === 5) {
       action = { type: 'harvest', label: 'Harvest', icon: '🌾' };
     } else if (tile?.tilled && !tile?.cropId) {
@@ -836,6 +979,7 @@ export class FarmScene extends Phaser.Scene {
     this.load.spritesheet('pig_baby',     'assets/assets/animals/pig_baby animation.png',     { frameWidth: 16, frameHeight: 16 });
     this.load.spritesheet('chicken',      'assets/assets/animals/chicken animation.png',       { frameWidth: 16, frameHeight: 16 });
     this.load.spritesheet('chicken_baby', 'assets/assets/animals/chicken_baby animation.png',  { frameWidth: 16, frameHeight: 16 });
+    this.load.image('heart',              'assets/assets/animals/heart.png');
   }
 
   shutdown() {

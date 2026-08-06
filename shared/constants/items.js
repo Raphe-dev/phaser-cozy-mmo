@@ -28,7 +28,11 @@ const tool = (id, name, frame, price, family, tier = 1, desc = '') => ({
   toolFamily: family, tier, desc,
 });
 const seed = (id, name, frame, value)       => ({ id, name, type: S,  spriteKey: 'seeds', spriteFrame: frame, stackable: true,  maxStack: 99, value });
-const weap = (id, name, frame, value, desc = '') => ({ id, name, type: W,  spriteKey: 'items', spriteFrame: frame, stackable: false, maxStack: 1,  value, desc });
+/** weapons.png: 3 cols × 1 row @ 32px — sword, battle axe, dagger */
+const weap = (id, name, frame, value, desc = '') => ({
+  id, name, type: W, spriteKey: 'weapons', spriteFrame: frame,
+  stackable: false, maxStack: 1, value, desc,
+});
 // consumable helper — usable items that restore hp/energy when eaten
 const food = (id, name, frame, value, healHp = 0, healEnergy = 0) =>
   stk(id, name, C, frame, value, { usable: true, healHp, healEnergy });
@@ -83,7 +87,10 @@ export const ITEM_CATALOGUE = [
   stk('white_cloth',      'White Cloth',          A, 43,  30),
   stk('grey_cloth',       'Grey Cloth',           A, 44,  30),
   // ── Misc harvestables (rows 45–61) ──────────────────────────────────────
-  stk('hay',              'Hay',              M, 45,   3),
+  stk('hay',              'Hay',              M, 45,   8, { desc: 'Animal feed — keep livestock happy and producing' }),
+  // ── Animal produce (aliases / extras used by AnimalManager) ─────────────
+  stk('truffle',          'Truffle',          A, 26,  45, { desc: 'Rare pig forage — sell at market' }),
+  // white_egg already defined above; used as chicken produce
   stk('raspberry',        'Raspberry',        R, 46,   8, { usable: true, healHp: 3, healEnergy: 6 }),
   stk('wild_berries',     'Wild Berries',     R, 47,   7, { usable: true, healHp: 3, healEnergy: 5 }),
   stk('fawn_mushroom',    'Fawn Mushroom',    R, 48,  12, { usable: true, healHp: 5, healEnergy: 8 }),
@@ -146,16 +153,30 @@ export const ITEM_CATALOGUE = [
   tool('pickaxe',           'Pickaxe',            4,  120, 'pickaxe',      1, 'Mines rocks & ores · Required in Mines'),
   tool('iron_pickaxe',      'Iron Pickaxe',       9,  360, 'pickaxe',      2, '2 hits/swing · chance of bonus ore'),
   tool('steel_pickaxe',     'Steel Pickaxe',     14,  920, 'pickaxe',      3, '3 hits/swing · better ore yields'),
-  // ── Weapons ─────────────────────────────────────────────────────────────
-  weap('sword_basic', 'Basic Sword',   77,  80, 'Attack range 32 · Dmg 4–8'),
-  weap('axe_basic',   'Basic Axe',     78, 100, 'Attack range 20 · Dmg 6–10'),
-  weap('dagger',      'Dagger',        79,  60, 'Attack range 18 · Dmg 2–5 · Fast'),
+  // ── Weapons (weapons.png frames 0–2) ────────────────────────────────────
+  weap('sword_basic', 'Basic Sword',  0,  80, 'Attack range 32 · Dmg 4–8'),
+  weap('axe_basic',   'Basic Axe',    1, 100, 'Attack range 20 · Dmg 6–10'),
+  weap('dagger',      'Dagger',       2,  60, 'Attack range 18 · Dmg 2–5 · Fast'),
   // ── Enemy drops ─────────────────────────────────────────────────────────
   stk('misc_bat_wing', 'Bat Wing', M, 80,  12),
   stk('misc_fang',     'Fang',     M, 81,   8),
   // ── Live animals (buyable in shop, placeable on farm) ────────────────────
-  stk('pig_baby',     'Piglet',  AN, 82, 0, { stackable: true, maxStack: 10, desc: 'Place on your farm — grows into a Pig in 3 days' }),
-  stk('chicken_baby', 'Chick',   AN, 83, 0, { stackable: true, maxStack: 10, desc: 'Place on your farm — grows into a Chicken in 2 days' }),
+  // spriteKey matches ITEM_SHEETS in itemIcon.js (dedicated 16×16 icons).
+  // iconUrl is a direct image for max reliability in CSS inventory icons.
+  {
+    id: 'pig_baby', name: 'Piglet', type: AN,
+    spriteKey: 'pig_baby', spriteFrame: 0,
+    iconUrl: '/assets/assets/animals/icons/pig_baby.png',
+    stackable: true, maxStack: 10, value: 0,
+    desc: 'Place on your farm — grows into a Pig in 3 days',
+  },
+  {
+    id: 'chicken_baby', name: 'Chick', type: AN,
+    spriteKey: 'chicken_baby', spriteFrame: 0,
+    iconUrl: '/assets/assets/animals/icons/chicken_baby.png',
+    stackable: true, maxStack: 10, value: 0,
+    desc: 'Place on your farm — grows into a Chicken in 2 days',
+  },
 ];
 
 export const ITEM_BY_ID = Object.fromEntries(ITEM_CATALOGUE.map(i => [i.id, i]));

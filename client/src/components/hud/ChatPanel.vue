@@ -128,16 +128,17 @@ defineExpose({ focusInput });
 <style scoped>
 .chat-panel {
   position: fixed;
-  bottom: 80px;
-  left: 12px;
-  width: 300px;
-  height: 220px;
+  /* Clear bottom hotbar + home gesture bar on Android / iOS */
+  bottom: calc(76px + env(safe-area-inset-bottom, 0px));
+  left: max(8px, env(safe-area-inset-left, 0px));
+  width: min(300px, calc(100vw - 16px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px)));
+  height: min(220px, 40dvh);
   display: flex;
   flex-direction: column;
-  background: rgba(15, 15, 20, 0.88);
+  background: rgba(15, 15, 20, 0.92);
   border: 1px solid rgba(255,255,255,0.15);
   border-radius: 6px;
-  z-index: 20;
+  z-index: 28;
   overflow: hidden;
   font-family: monospace;
 }

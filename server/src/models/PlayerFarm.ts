@@ -23,6 +23,21 @@ export interface Crop {
   watered: boolean;
 }
 
+export interface FarmAnimal {
+  id: string;
+  type: string;
+  name: string;
+  x: number;
+  y: number;
+  age: number;
+  adultType: string;
+  happiness: number;
+  hunger: number;
+  nextProduceAt: number;
+  lastPetAt: number;
+  canBreed: boolean;
+}
+
 // ─── Interface ────────────────────────────────────────────────────────────────
 
 export interface IPlayerFarm extends Document {
@@ -31,6 +46,9 @@ export interface IPlayerFarm extends Document {
   tilemap: Record<string, unknown>;
   objects: FarmObject[];
   crops: Crop[];
+  animals: FarmAnimal[];
+  /** Last time care/growth was applied while room was live (for offline catch-up). */
+  lastCareAt: Date;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -60,15 +78,34 @@ const CropSchema = new Schema<Crop>(
   { _id: false }
 );
 
+const FarmAnimalSchema = new Schema<FarmAnimal>(
+  {
+    id:            { type: String, required: true },
+    type:          { type: String, required: true },
+    name:          { type: String, default: "" },
+    x:             { type: Number, default: 256 },
+    y:             { type: Number, default: 256 },
+    age:           { type: Number, default: 0 },
+    adultType:     { type: String, default: "" },
+    happiness:     { type: Number, default: 70, min: 0, max: 100 },
+    hunger:        { type: Number, default: 20, min: 0, max: 100 },
+    nextProduceAt: { type: Number, default: 0 },
+    lastPetAt:     { type: Number, default: 0 },
+    canBreed:      { type: Boolean, default: false },
+  },
+  { _id: false }
+);
+
 const PlayerFarmSchema = new Schema<IPlayerFarm>(
   {
-    userId:  { type: String, required: true, unique: true, index: true },
-    tilemap: { type: Schema.Types.Mixed, default: {} },
-    objects: { type: [FarmObjectSchema], default: [] },
-    crops:   { type: [CropSchema], default: [] },
+    userId:     { type: String, required: true, unique: true, index: true },
+    tilemap:    { type: Schema.Types.Mixed, default: {} },
+    objects:    { type: [FarmObjectSchema], default: [] },
+    crops:      { type: [CropSchema], default: [] },
+    animals:    { type: [FarmAnimalSchema], default: [] },
+    lastCareAt: { type: Date, default: Date.now },
   },
   { timestamps: true }
 );
 
 export const PlayerFarm = model<IPlayerFarm>("PlayerFarm", PlayerFarmSchema);
-

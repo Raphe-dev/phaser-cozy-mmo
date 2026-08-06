@@ -36,6 +36,7 @@ export class ZoneManager {
       resource.hp        = resource.maxHp;
       resource.depleted  = false;
       resource.respawnAt = 0;
+      resource.chipDrops = 0;
     }, spawn.respawnMs);
   }
 

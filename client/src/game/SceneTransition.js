@@ -86,8 +86,10 @@ export async function transitionTo(dest) {
 
   _busy = true;
   scene._active = false;
+  // Let the active scene cancel casts / auto-gather before leave (ZoneScene listens).
   EventBus.emit('room-transition-start', dest);
   EventBus.emit('action-context', null);
+  EventBus.emit('cast-ui', { visible: false });
 
   // Soft fade before tear-down so the cut feels intentional.
   try {

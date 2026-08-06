@@ -5,6 +5,7 @@ import { FloorItemSchema } from "../schemas/FloorItemSchema.js";
 import { ZoneRoomState } from "../schemas/ZoneRoomState.js";
 import { WEAPON_STATS } from "../../../shared/constants/combat.js";
 import { ENEMY_DEFS } from "../../../shared/constants/enemies.js";
+import { LOOT, scatterOffset } from "../../../shared/constants/loot.js";
 import { XpManager } from "./XpManager.js";
 import type { ICombatResult, IWeaponStats, IEnemyDef } from "../types/combat.js";
 
@@ -59,13 +60,18 @@ export class CombatManager {
       for (const entry of def.loot) {
         if (Math.random() < entry.chance) {
           const qty = entry.min + Math.floor(Math.random() * (entry.max - entry.min + 1));
+          const { dx, dy } = scatterOffset();
           const fi       = new FloorItemSchema();
           fi.id          = crypto.randomUUID();
           fi.itemId      = entry.itemId;
           fi.quantity    = qty;
-          // Scatter drops slightly so stacked items are individually clickable
-          fi.x           = enemy.x + (Math.random() * 20 - 10);
-          fi.y           = enemy.y + (Math.random() * 20 - 10);
+          // Ring scatter + short magnet grace so loot isn't vacuumed mid-swing
+          fi.x           = Math.max(8, Math.min(504, enemy.x + dx));
+          fi.y           = Math.max(8, Math.min(504, enemy.y + dy));
+          fi.magnetAfter = Date.now() + LOOT.magnetDelayMs;
+          fi.ownerId     = '';
+          fi.privateUntil = 0;
+          fi.origin      = 'combat';
           state.floorItems.set(fi.id, fi);
         }
       }

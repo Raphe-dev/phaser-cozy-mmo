@@ -67,7 +67,8 @@ onUnmounted(() => EventBus.off('toast', show));
 <style scoped>
 .toast-stack {
   position: fixed;
-  top: 52px; /* just below TopMenu */
+  /* Below dynamic top HUD (notch + 1–2 menu rows) */
+  top: calc(var(--hud-top-h, 52px) + 4px);
   left: 50%;
   transform: translateX(-50%);
   display: flex;
@@ -77,7 +78,9 @@ onUnmounted(() => EventBus.off('toast', show));
   z-index: 100;
   pointer-events: none;
   width: max-content;
-  max-width: 90vw;
+  max-width: min(90vw, 22rem);
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
 }
 
 .toast-item {

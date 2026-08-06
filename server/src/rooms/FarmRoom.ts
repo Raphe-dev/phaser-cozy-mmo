@@ -81,6 +81,12 @@ export class FarmRoom extends Room {
       AnimalManager.roamTick(this.farmState, { w: 512, h: 512 });
     }, 2000);
 
+    // Care decay + produce drops every minute
+    this.clock.setInterval(() => {
+      AnimalManager.careTick(this.farmState, 1);
+      AnimalManager.produceTick(this.farmState);
+    }, 60_000);
+
     // In-game day tick every 20 real minutes → trigger animal growth
     this.clock.setInterval(() => {
       this.farmState.day++;
@@ -260,7 +266,7 @@ export class FarmRoom extends Room {
       console.log(`🐾 ${player.username} bought ${data.animalType} → inventory`);
     });
 
-    this.onMessage("place-animal", (client, data: { animalType: string; x: number; y: number }) => {
+    this.onMessage("place-animal", (client, data: { animalType: string; x: number; y: number; name?: string }) => {
       if (!this.isOwner(client)) return;
       const player = this.farmState.players.get(client.sessionId);
       if (!player) return;
@@ -274,8 +280,57 @@ export class FarmRoom extends Room {
       const py = Math.max(16, Math.min(496, data.y));
 
       InventoryManager.removeItem(player, data.animalType, 1);
-      AnimalManager.addAnimal(this.farmState, data.animalType, px, py);
+      AnimalManager.addAnimal(this.farmState, data.animalType, px, py, data.name);
       console.log(`🐾 ${player.username} placed ${data.animalType} at ${px},${py}`);
+    });
+
+    // Pet — any visitor can pet; proximity + cooldown enforced server-side
+    this.onMessage("pet-animal", (client, data: { animalId: string }) => {
+      const player = this.farmState.players.get(client.sessionId);
+      if (!player || !data?.animalId) return;
+      const result = AnimalManager.petAnimal(this.farmState, data.animalId, player, this);
+      if (result.ok === false) {
+        client.send("animal-action-fail", { action: "pet", reason: result.reason });
+        return;
+      }
+      client.send("animal-action-ok", {
+        action: "pet",
+        animalId: result.animal.id,
+        happiness: result.animal.happiness,
+        hunger: result.animal.hunger,
+      });
+    });
+
+    // Feed — owner only (consumes hay from inventory)
+    this.onMessage("feed-animal", (client, data: { animalId: string }) => {
+      if (!this.isOwner(client)) {
+        client.send("animal-action-fail", { action: "feed", reason: "Only the farm owner can feed" });
+        return;
+      }
+      const player = this.farmState.players.get(client.sessionId);
+      if (!player || !data?.animalId) return;
+      const result = AnimalManager.feedAnimal(this.farmState, data.animalId, player, this);
+      if (result.ok === false) {
+        client.send("animal-action-fail", { action: "feed", reason: result.reason });
+        return;
+      }
+      client.send("animal-action-ok", {
+        action: "feed",
+        animalId: result.animal.id,
+        happiness: result.animal.happiness,
+        hunger: result.animal.hunger,
+        fed: result.animal.fed,
+      });
+    });
+
+    // Rename — owner only
+    this.onMessage("rename-animal", (client, data: { animalId: string; name: string }) => {
+      if (!this.isOwner(client)) return;
+      const animal = this.farmState.animals.get(data?.animalId ?? "");
+      if (!animal) return;
+      const name = String(data.name ?? "").trim().slice(0, 16);
+      if (!name) return;
+      animal.name = name;
     });
 
     this.onMessage("use-item", (client, { itemId }: { itemId: string }) => {

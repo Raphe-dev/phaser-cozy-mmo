@@ -124,7 +124,8 @@ onUnmounted(() => {
       v-if="open"
       class="fixed inset-0 z-50 flex items-center justify-center bg-black/50"
     >
-      <div class="bg-gray-900 border border-gray-600 rounded-lg shadow-2xl w-80">
+      <div class="bg-gray-900 border border-gray-600 rounded-lg shadow-2xl
+                  w-[min(20rem,calc(100vw-1.5rem))] max-h-[min(90dvh,36rem)] overflow-y-auto">
         <!-- Header -->
         <div class="flex items-center justify-between px-4 py-3 border-b border-gray-700">
           <span class="text-white font-semibold text-sm">
